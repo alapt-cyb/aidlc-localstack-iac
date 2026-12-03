@@ -1,0 +1,62 @@
+name: LocalStack Terraform smoke test
+
+on:
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: Apply the reviewed plan
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aidlc-localstack
+  cancel-in-progress: false
+
+env:
+  TF_IN_AUTOMATION: "true"
+  AWS_ACCESS_KEY_ID: test
+  AWS_SECRET_ACCESS_KEY: test
+  AWS_SESSION_TOKEN: ""
+  AWS_REGION: us-east-1
+  AWS_EC2_METADATA_DISABLED: "true"
+  AWS_CONFIG_FILE: /dev/null
+  AWS_SHARED_CREDENTIALS_FILE: /dev/null
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, linux, x64, aidlc-localstack]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Validate and save the plan
+        run: |
+          curl -fsS http://127.0.0.1:4566/_localstack/info | jq -e '.is_license_activated'
+          terraform fmt -check
+          terraform init -input=false -lockfile=readonly
+          terraform validate
+          terraform plan -input=false -out=tfplan
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tfplan
+          path: tfplan
+
+  apply:
+    if: inputs.apply
+    needs: plan
+    environment: localstack
+    runs-on: [self-hosted, linux, x64, aidlc-localstack]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          name: tfplan
+      - name: Apply and verify
+        run: |
+          terraform init -input=false -lockfile=readonly
+          terraform apply -input=false tfplan
+          aws --endpoint-url http://127.0.0.1:4566 --region us-east-1 \
+            s3api head-bucket --bucket aidlc-deploy-smoke
+          terraform plan -input=false -detailed-exitcode
