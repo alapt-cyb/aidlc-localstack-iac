@@ -36,4 +36,8 @@ provider "aws" {
 
 resource "aws_s3_bucket" "smoke" {
   bucket = "aidlc-deploy-smoke"
+
+  tags = {
+    Environment = "localstack"
+  }
 }
