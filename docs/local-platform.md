@@ -7,8 +7,8 @@ Windows machine inside WSL Ubuntu.
 | Component | Where | Notes |
 |---|---|---|
 | LocalStack | Docker container `localstack-aws`, `http://127.0.0.1:4566`, region `us-east-1` | Pro image with a **freemium** licence. **Persistence is off**: restarting the container, or WSL, deletes every resource, **including the Terraform state bucket** |
-| IaC runner | `aidlc-wsl-20261203-145733`, labels `self-hosted, linux, x64, aidlc-localstack` | Serves this repository only. Runs as a systemd system service and has Docker access, which the checkov scan needs |
-| App runner | `aidlc-wsl-inventory`, same labels | Serves `alapt-cyb/inventory-service` only. Runs as a systemd **user** service (`systemctl --user status actions-runner-inventory`) with linger enabled. Has no Docker access until WSL restarts, which the build doesn't need |
+| IaC runner | `wsl-aidlc-localstack-iac` in `~/platform/runners/aidlc-localstack-iac/`, labels `self-hosted, linux, x64, aidlc-localstack` | Serves this repository only. systemd system service `actions.runner.alapt-cyb-aidlc-localstack-iac.wsl-aidlc-localstack-iac`, with Docker access (the checkov scan needs it) |
+| App runner | `wsl-inventory-service` in `~/platform/runners/inventory-service/`, same labels | Serves `alapt-cyb/inventory-service` only. systemd system service `actions.runner.alapt-cyb-inventory-service.wsl-inventory-service`, with Docker access |
 
 ## Bootstrap (fresh LocalStack)
 
@@ -23,6 +23,7 @@ Then dispatch the workflow with `apply=true`. The plan recreates every resource 
 ## Checks
 
 ```bash
+systemctl list-units 'actions.runner.*' --no-pager
 curl -s http://127.0.0.1:4566/_localstack/info | jq '{edition, is_license_activated}'
 gh api repos/alapt-cyb/aidlc-localstack-iac/actions/runners --jq '.runners[] | {name, status}'
 gh api repos/alapt-cyb/inventory-service/actions/runners --jq '.runners[] | {name, status}'
