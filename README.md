@@ -40,3 +40,20 @@ Rollback means opening a revert PR, then running the same plan, review and gated
   Logs/metrics, SSM, Secrets Manager, API Gateway (REST), SQS, SNS, DynamoDB, EventBridge, KMS and
   Route 53. The licence excludes ECS, ECR, ELB, RDS and Auto Scaling, and EC2 is API-only.
 * No secrets in code. The `test` / `test` credentials are LocalStack dummies.
+
+## Service verification contract
+
+After every apply, the workflow checks the running service, but only when the Terraform declares
+these outputs. A platform-only change declares none, so the check is skipped.
+
+| Output | Required | Used for |
+|---|---|---|
+| `service_url` | yes, turns the check on | Base URL, for example a Lambda Function URL |
+| `service_expected_version` | recommended | `GET <url>/version` must return this `version` |
+| `service_health_path` | no, default `/actuator/health` | Must return `{"status":"UP"}` within about 2 minutes |
+| `service_function_name` | with the manifest | Lambda function to inspect |
+| `service_alias` | no, default `live` | Alias that serves traffic |
+| `service_release_manifest` | with the function | `s3://aidlc-artifacts/<service>/<version>/release.json`. The alias's `CodeSha256` must equal `jar.lambda_code_sha256` |
+
+If a check fails, the apply job fails. The fix is a revert PR, or a PR that points the alias back at
+the previous version, followed by the same plan, review and gated apply.

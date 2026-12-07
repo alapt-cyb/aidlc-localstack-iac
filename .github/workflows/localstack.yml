@@ -109,5 +109,53 @@ jobs:
           aws --endpoint-url "$LOCALSTACK" s3api get-bucket-versioning --bucket aidlc-artifacts \
             | jq -e '.Status == "Enabled"'
 
+      # Generic post-apply check. Runs only if the Terraform declares the service contract outputs
+      # (see README "Service verification contract"); platform-only changes skip it.
+      - name: Verify service
+        run: |
+          set -euo pipefail
+          terraform output -json > outputs.json
+          o() { jq -r --arg k "$1" '.[$k].value // empty' outputs.json; }
+          URL=$(o service_url); URL=${URL%/}
+          if [ -z "$URL" ]; then echo "No service_url output: nothing to verify."; exit 0; fi
+          EXPECTED=$(o service_expected_version)
+          HEALTH_PATH=$(o service_health_path); HEALTH_PATH=${HEALTH_PATH:-/actuator/health}
+          FN=$(o service_function_name)
+          ALIAS=$(o service_alias); ALIAS=${ALIAS:-live}
+          MANIFEST=$(o service_release_manifest)
+
+          echo "1) health: $URL$HEALTH_PATH (cold start can take ~20 s)"
+          ok=""
+          for i in $(seq 1 24); do
+            if body=$(curl -fsS --max-time 30 "$URL$HEALTH_PATH" 2>/dev/null) && echo "$body" | jq -e '.status == "UP"' >/dev/null; then
+              ok=1; echo "   $body"; break
+            fi
+            sleep 5
+          done
+          [ -n "$ok" ] || { echo "::error::Service is not healthy at $URL$HEALTH_PATH"; exit 1; }
+
+          if [ -n "$EXPECTED" ]; then
+            GOT=$(curl -fsS --max-time 30 "$URL/version" | jq -r .version)
+            echo "2) version: expected $EXPECTED, got $GOT"
+            [ "$GOT" = "$EXPECTED" ] || { echo "::error::Wrong version running: $GOT (expected $EXPECTED)"; exit 1; }
+          fi
+
+          if [ -n "$FN" ] && [ -n "$MANIFEST" ]; then
+            WANT=$(aws --endpoint-url "$LOCALSTACK" s3 cp "$MANIFEST" - | jq -r .jar.lambda_code_sha256)
+            HAVE=$(aws --endpoint-url "$LOCALSTACK" lambda get-function --function-name "$FN" --qualifier "$ALIAS" \
+                     --query Configuration.CodeSha256 --output text)
+            echo "3) code: $FN:$ALIAS CodeSha256 $HAVE, release.json $WANT"
+            [ "$HAVE" = "$WANT" ] || { echo "::error::$FN:$ALIAS is not running the published artifact"; exit 1; }
+          fi
+
+          {
+            echo "### Service verification"
+            echo "| Check | Result |"
+            echo "|---|---|"
+            echo "| Health \`$HEALTH_PATH\` | UP |"
+            [ -n "$EXPECTED" ] && echo "| Version | \`$EXPECTED\` |"
+            [ -n "$FN" ] && [ -n "$MANIFEST" ] && echo "| \`$FN:$ALIAS\` code matches \`release.json\` | yes |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Drift check
         run: terraform plan -input=false -detailed-exitcode
