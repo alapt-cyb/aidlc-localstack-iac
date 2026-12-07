@@ -1,6 +1,11 @@
-name: LocalStack Terraform smoke test
+name: LocalStack Terraform
 
+# pull_request      -> plan only: fmt, validate, plan, policy scan (report). Evidence for reviewers and agents.
+# workflow_dispatch -> plan on main; with apply=true the apply job waits for the protected
+#                      "localstack" environment approval, then applies exactly that saved plan.
 on:
+  pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       apply:
@@ -24,39 +29,85 @@ env:
   AWS_EC2_METADATA_DISABLED: "true"
   AWS_CONFIG_FILE: /dev/null
   AWS_SHARED_CREDENTIALS_FILE: /dev/null
+  LOCALSTACK: http://127.0.0.1:4566
+  CHECKOV_IMAGE: bridgecrew/checkov:3.4.14
 
 jobs:
   plan:
-    if: github.ref == 'refs/heads/main'
+    # This repository is public and the runner is a local machine: never run code from forks on it.
+    if: >-
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: [self-hosted, linux, x64, aidlc-localstack]
     steps:
       - uses: actions/checkout@v7
+
       - name: Validate and save the plan
         run: |
-          curl -fsS http://127.0.0.1:4566/_localstack/info | jq -e '.is_license_activated'
-          terraform fmt -check
+          curl -fsS "$LOCALSTACK/_localstack/info" | jq -e '.is_license_activated'
+          terraform fmt -check -recursive
           terraform init -input=false -lockfile=readonly
           terraform validate
-          terraform plan -input=false -out=tfplan
+          terraform plan -input=false -lock-timeout=5m -out=tfplan
+          terraform show -no-color tfplan > plan.txt
+          sha256sum tfplan | tee tfplan.sha256
+
+      - name: Policy scan (report only)
+        run: |
+          docker run --rm -v "$PWD:/tf" -w /tf "$CHECKOV_IMAGE" \
+            -d . --framework terraform --skip-path .terraform --compact --quiet --soft-fail \
+            > checkov.txt 2>&1 || true
+          tail -n 5 checkov.txt
+
+      - name: Summary
+        run: |
+          {
+            echo "### Terraform plan (${GITHUB_EVENT_NAME}, ${GITHUB_SHA::7})"
+            echo '```'
+            grep -E '^(Plan:|No changes|Changes to Outputs)' plan.txt || true
+            echo '```'
+            echo "tfplan sha256: \`$(cut -d' ' -f1 tfplan.sha256)\`"
+            echo
+            echo "### Policy scan (checkov, report only)"
+            echo '```'
+            grep -E '^(Passed checks|Failed checks|Skipped checks)' checkov.txt || tail -n 3 checkov.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - uses: actions/upload-artifact@v7
         with:
           name: tfplan
-          path: tfplan
+          path: |
+            tfplan
+            tfplan.sha256
+            plan.txt
+            checkov.txt
 
   apply:
-    if: inputs.apply
+    if: github.event_name == 'workflow_dispatch' && inputs.apply && github.ref == 'refs/heads/main'
     needs: plan
     environment: localstack
     runs-on: [self-hosted, linux, x64, aidlc-localstack]
     steps:
       - uses: actions/checkout@v7
+
       - uses: actions/download-artifact@v7
         with:
           name: tfplan
-      - name: Apply and verify
+
+      - name: Apply the reviewed plan
         run: |
+          sha256sum -c tfplan.sha256
           terraform init -input=false -lockfile=readonly
           terraform apply -input=false tfplan
-          aws --endpoint-url http://127.0.0.1:4566 --region us-east-1 \
-            s3api head-bucket --bucket aidlc-deploy-smoke
-          terraform plan -input=false -detailed-exitcode
+
+      - name: Verify
+        run: |
+          aws --endpoint-url "$LOCALSTACK" s3api head-bucket --bucket aidlc-deploy-smoke
+          aws --endpoint-url "$LOCALSTACK" s3api head-bucket --bucket aidlc-artifacts
+          aws --endpoint-url "$LOCALSTACK" s3api get-bucket-versioning --bucket aidlc-artifacts \
+            | jq -e '.Status == "Enabled"'
+
+      - name: Drift check
+        run: terraform plan -input=false -detailed-exitcode
