@@ -22,6 +22,9 @@ terraform {
   }
 }
 
+# Every AWS service this repository uses must point at LocalStack. A service missing here
+# would be called on real AWS (and fail on the dummy credentials).
+# LocalStack licence is freemium: no ECS, ECR, ELB, RDS or Auto Scaling; EC2 is API-only.
 provider "aws" {
   region                      = "us-east-1"
   s3_use_path_style           = true
@@ -30,7 +33,13 @@ provider "aws" {
   skip_metadata_api_check     = true
 
   endpoints {
-    s3 = "http://127.0.0.1:4566"
+    s3         = "http://127.0.0.1:4566"
+    lambda     = "http://127.0.0.1:4566"
+    iam        = "http://127.0.0.1:4566"
+    sts        = "http://127.0.0.1:4566"
+    logs       = "http://127.0.0.1:4566"
+    cloudwatch = "http://127.0.0.1:4566"
+    ssm        = "http://127.0.0.1:4566"
   }
 }
 
