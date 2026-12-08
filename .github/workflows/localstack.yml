@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: aidlc-localstack
+  group: aidlc-localstack-v2
   cancel-in-progress: false
 
 env:
