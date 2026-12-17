@@ -83,6 +83,17 @@ def markdown(title: str, roots: list[dict], extra: dict | None = None) -> str:
     return "\n".join(out)
 
 
+def evidence_dirs(evidence: Path) -> list[Path]:
+    """One folder per planned root. actions/download-artifact puts each artifact in its own sub-folder
+    only when the pattern matches SEVERAL artifacts; a single match is extracted flat into the target
+    folder itself. Without this, a one-root PR published an empty evidence table (roots: []) and the
+    merge-commit plan was then reported as differing from the reviewed plan."""
+    dirs = [d for d in sorted(evidence.iterdir()) if d.is_dir()]
+    if (evidence / "status.json").is_file() or (evidence / "change-summary.json").is_file():
+        dirs.insert(0, evidence)
+    return dirs
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--evidence", required=True)
@@ -90,7 +101,7 @@ def main() -> int:
     ap.add_argument("--pr", type=int)
     ap.add_argument("--sha", default=os.environ.get("GITHUB_SHA", ""))
     args = ap.parse_args()
-    roots = [read_root(d) for d in sorted(Path(args.evidence).iterdir()) if d.is_dir()]
+    roots = [read_root(d) for d in evidence_dirs(Path(args.evidence))]
 
     if args.event == "pull_request":
         body = markdown("Plan evidence for release review (RELA)", roots)
