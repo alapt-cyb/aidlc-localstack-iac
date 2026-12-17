@@ -1,0 +1,16 @@
+# Gate G1 - Platform / ASD review every infrastructure change (branch protection:
+# "Require review from Code Owners"). POC: one GitHub account holds every role; replace the handles
+# with the real teams before production (docs/github-setup.md).
+*                         @alapt-cyb
+
+# Environment specs and roots (IACA writes these through PRs)
+/environments/            @alapt-cyb
+# HOW: modules, target wiring, templates - Platform team
+/modules/                 @alapt-cyb
+/targets/                 @alapt-cyb
+/templates/               @alapt-cyb
+# Policies and exceptions - Platform + Security
+/policies/                @alapt-cyb
+# Pipeline definitions - Platform (agents are forbidden to change CI: change_ci_settings)
+/.github/                 @alapt-cyb
+/scripts/ci/              @alapt-cyb

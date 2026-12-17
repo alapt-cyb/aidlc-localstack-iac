@@ -1,0 +1,26 @@
+# Shared platform for every LocalStack environment (Platform team owned).
+# Replaces the platform half of the former flat root (main.tf + artifacts.tf). Bucket names are
+# legacy fixed names (name_override) because pipelines and the inventory-service repo use them.
+# aidlc-tfstate is NOT here: it holds this stack's own state and is created by the bootstrap
+# (~/platform/bin/localstack-reset.sh) before any Terraform runs.
+apiVersion: aidlc.platform/v1
+kind: Environment
+metadata:
+  name: platform
+  tier: shared
+  application: aidlc
+  owner: platform
+  cost_centre: platform
+  data_classification: internal
+region: us-east-1
+capabilities:
+  storage:
+    - name: artifacts           # release artifact store (inventory-service build / restore.yml upload here)
+      name_override: aidlc-artifacts
+      versioning: true
+    - name: evidence            # deployment evidence records written by deploy.yml (DEPLOYA reads them)
+      name_override: aidlc-evidence
+      versioning: true
+    - name: smoke               # smoke-test bucket kept from the first pilot (readiness-check POC uses it)
+      name_override: aidlc-deploy-smoke
+      versioning: false

@@ -1,0 +1,160 @@
+name: plan
+
+# Plan every environment root a change touches, check it against policy-as-code and publish the
+# evidence. Never applies.
+#
+#   pull_request -> plan of the PR merge preview: evidence for RELA (sticky PR comment + artifacts),
+#                   then the release-gate job waits for the Release Manager (environment "release")
+#   push (main)  -> plan of the merge commit: tells DEPLOYA whether it still equals the reviewed plan
+#
+# Required checks on main (docs/github-setup.md): validate, plan-result, release-gate.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plan-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  TF_IN_AUTOMATION: "true"
+  # LocalStack target only: dummy credentials, local endpoint. Never real AWS (targets/README.md).
+  AWS_ACCESS_KEY_ID: test
+  AWS_SECRET_ACCESS_KEY: test
+  AWS_SESSION_TOKEN: ""
+  AWS_REGION: us-east-1
+  AWS_EC2_METADATA_DISABLED: "true"
+  AWS_CONFIG_FILE: /dev/null
+  AWS_SHARED_CREDENTIALS_FILE: /dev/null
+  LOCALSTACK: http://127.0.0.1:4566
+  CONFTEST_IMAGE: openpolicyagent/conftest:v0.62.0
+  CHECKOV_IMAGE: bridgecrew/checkov:3.4.14
+
+jobs:
+  roots:
+    name: detect roots
+    # Public repository + local runner: code from forks never reaches the self-hosted runner.
+    if: >-
+      github.event_name == 'push' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    outputs:
+      roots: ${{ steps.detect.outputs.roots }}
+      any: ${{ steps.detect.outputs.any }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: detect
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: python3 scripts/ci/changed_roots.py --base "$BASE" --head HEAD
+
+  plan:
+    name: plan (${{ matrix.root }})
+    needs: roots
+    if: needs.roots.outputs.any == 'true'
+    runs-on: [self-hosted, linux, x64, aidlc-localstack]
+    strategy:
+      fail-fast: false
+      max-parallel: 1 # one LocalStack, one runner
+      matrix:
+        root: ${{ fromJSON(needs.roots.outputs.roots) }}
+    env:
+      ROOT: ${{ matrix.root }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Evidence folder name
+        id: slug
+        run: |
+          echo "slug=${ROOT//\//__}" >> "$GITHUB_OUTPUT"
+          echo "OUT=$RUNNER_TEMP/evidence/${ROOT//\//__}" >> "$GITHUB_ENV"
+
+      - name: Plan, fingerprint and policy-as-code
+        run: |
+          set +e
+          bash scripts/ci/tf-plan.sh "$ROOT" "$OUT"
+          rc=$?
+          set -e
+          mkdir -p "$OUT"
+          jq -n --arg root "$ROOT" --argjson rc "$rc" '{root: $root, exit_code: $rc}' > "$OUT/status.json"
+          exit "$rc"
+
+      # plan.json and the binary tfplan stay on the runner: they can hold sensitive values.
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: rela-evidence-${{ steps.slug.outputs.slug }}
+          if-no-files-found: warn
+          retention-days: 90
+          path: |
+            ${{ env.OUT }}/status.json
+            ${{ env.OUT }}/plan.txt
+            ${{ env.OUT }}/tfplan.sha256
+            ${{ env.OUT }}/fingerprint
+            ${{ env.OUT }}/change-summary.json
+            ${{ env.OUT }}/conftest.json
+            ${{ env.OUT }}/checkov.txt
+            ${{ env.OUT }}/terraform.lock.hcl
+
+  summary:
+    name: evidence summary
+    needs: [roots, plan]
+    if: always() && needs.roots.outputs.any == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: rela-evidence-*
+          path: evidence
+      - name: Publish plan evidence (sticky PR comment / merged-PR comment)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: >-
+          python3 scripts/ci/pr_summary.py --evidence evidence --event "${{ github.event_name }}"
+          ${{ github.event_name == 'pull_request' && format('--pr {0}', github.event.pull_request.number) || '' }}
+
+  # Single required check that reflects the plan matrix (a skipped matrix would otherwise let a
+  # failing plan through, because skipped required checks count as passed).
+  plan-result:
+    name: plan-result
+    needs: [roots, plan]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          ROOTS: ${{ needs.roots.result }}
+          PLAN: ${{ needs.plan.result }}
+        run: |
+          echo "roots=$ROOTS plan=$PLAN"
+          if [ "$ROOTS" = "skipped" ]; then
+            echo "::error::Pull requests from forks are not planned on the self-hosted runner. A maintainer must push the branch to this repository."; exit 1
+          fi
+          [ "$ROOTS" = "success" ] || exit 1
+          case "$PLAN" in success|skipped) exit 0 ;; *) exit 1 ;; esac
+
+  # Gate G2 - Release Manager. The job waits for an approval on the GitHub environment "release"
+  # (required reviewer: Release Manager). Every new commit on the PR needs a new approval.
+  release-gate:
+    name: release-gate
+    needs: [plan, summary]
+    if: github.event_name == 'pull_request' && needs.plan.result == 'success'
+    environment: release
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          {
+            echo "### Release gate approved"
+            echo "Head commit \`${{ github.event.pull_request.head.sha }}\` - plan evidence: sticky comment on PR #${{ github.event.pull_request.number }}."
+          } >> "$GITHUB_STEP_SUMMARY"

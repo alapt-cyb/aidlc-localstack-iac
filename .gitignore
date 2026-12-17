@@ -1,7 +1,24 @@
+# Terraform working files - never committed
 .terraform/
 *.tfstate
 *.tfstate.*
 tfplan
+*.tfplan
+plan.json
 plan.txt
-checkov.txt
 crash.log
+crash.*.log
+.tf-plugin-cache/
+# Lock files are committed for environment roots only (VER-01); modules are not roots
+modules/**/.terraform.lock.hcl
+# Shared contract test is copied into roots by CI, never committed there
+environments/**/tests/_contract.tftest.hcl
+# Local evidence / scan output
+checkov.txt
+conftest.json
+__pycache__/
+*.pyc
+# Credentials never belong here (LocalStack dummies are set by the workflows)
+.env
+*.tfvars
+!targets/*/target.tfvars

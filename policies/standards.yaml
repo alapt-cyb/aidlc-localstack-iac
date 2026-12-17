@@ -1,0 +1,40 @@
+# Policy index: where each enforced control comes from.
+#
+# POC: the organisation standards are not read from Confluence by CI. This file is the version-
+# controlled mapping between a control id, its source standard and the rule that enforces it.
+# Production: `source.page_id` / `source.version` point to the Confluence policy space that the
+# Standard MCP layer (wiki MCP) serves to IACA and RELA; a scheduled job (deferred) compares the
+# page versions with this file and opens an issue when a standard changed but its rule did not.
+schema: aidlc.policy-index/v1
+standards_source:
+  poc: deploy-engineering/agents/deploy/iac-policy/references/terraform-standards.md (AIDLC_LTSA repo)
+  production: Confluence policy space via the wiki MCP (page ids below)
+controls:
+  - id: S3-01
+    title: S3 block public access on every bucket
+    source: { standard: terraform-standards.md section 2 Exposure, page_id: TBD, version: TBD }
+    enforced_by: [policies/terraform/controls.rego (deny), modules/storage (built in), checkov CKV2_AWS_6 (report)]
+  - id: ENC-01
+    title: Encryption at rest for storage
+    source: { standard: terraform-standards.md section 2 Encryption, page_id: TBD, version: TBD }
+    enforced_by: [policies/terraform/controls.rego (deny), modules/storage (built in)]
+  - id: TAG-01
+    title: Mandatory tags (Application, Environment, Owner, CostCentre, DataClassification, ManagedBy, Ticket; ExpiryDate outside prod/shared)
+    source: { standard: terraform-standards.md section 3, page_id: TBD, version: TBD }
+    enforced_by: [policies/terraform/controls.rego (deny), modules/spec (default_tags)]
+  - id: DEL-01
+    title: No delete / replace of stateful resources on protected tiers without an exception
+    source: { standard: terraform-standards.md section 5, page_id: TBD, version: TBD }
+    enforced_by: [policies/terraform/controls.rego (deny on prod/shared, warn elsewhere)]
+  - id: EXP-01
+    title: No unauthenticated public endpoints
+    source: { standard: terraform-standards.md section 2 Exposure, page_id: TBD, version: TBD }
+    enforced_by: [policies/terraform/controls.rego (deny)]
+  - id: IAM-01
+    title: No wildcard admin ("*" action on "*" resource)
+    source: { standard: terraform-standards.md section 2 IAM, page_id: TBD, version: TBD }
+    enforced_by: [policies/terraform/controls.rego (deny)]
+  - id: VER-01
+    title: Pinned Terraform and provider versions
+    source: { standard: terraform-standards.md section 1 Versions, page_id: TBD, version: TBD }
+    enforced_by: [templates/environment/versions.tf (required_version, ~> constraints), .terraform.lock.hcl per root]

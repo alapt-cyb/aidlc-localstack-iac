@@ -1,0 +1,89 @@
+name: validate
+
+# Static checks on every pull request. Needs no LocalStack, no state and no secrets, so it runs on a
+# GitHub-hosted runner (fork PRs included) and keeps the local runner free for plans.
+#   repository contract (spec schema, folder layout, generic files, no state), environment removal
+#   guard, terraform fmt, module validate + unit tests, environment roots validate + offline
+#   contract test (mocked provider), policy unit tests.
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: validate-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TF_IN_AUTOMATION: "true"
+  TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.tf-plugin-cache
+  CONFTEST_IMAGE: openpolicyagent/conftest:v0.62.0
+
+jobs:
+  validate:
+    name: validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.17.3"
+          terraform_wrapper: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Repository contract (spec schema, layout, generic files, no state)
+        run: |
+          pip install --quiet "pyyaml==6.*" "jsonschema==4.*"
+          python scripts/ci/validate_repo.py
+
+      - name: No environment removed by deleting its folder
+        if: github.event_name == 'pull_request'
+        run: python scripts/ci/changed_roots.py --base "${{ github.event.pull_request.base.sha }}" --head HEAD
+
+      - name: terraform fmt
+        run: terraform fmt -check -recursive -diff
+
+      - name: Modules - validate and unit tests
+        run: |
+          mkdir -p "$TF_PLUGIN_CACHE_DIR"
+          for m in modules/*/; do
+            if ! ls "$m"*.tf >/dev/null 2>&1; then echo "skip $m (placeholder)"; continue; fi
+            echo "::group::$m"
+            (
+              cd "$m"
+              terraform init -backend=false -input=false -no-color >/dev/null
+              terraform validate -no-color
+              if [ -d tests ]; then terraform test -no-color; fi
+            )
+            echo "::endgroup::"
+          done
+
+      - name: Environment roots - validate and offline contract test
+        run: |
+          for spec in environments/*/*/*/environment.yaml; do
+            r="$(dirname "$spec")"
+            echo "::group::$r"
+            (
+              cd "$r"
+              terraform init -backend=false -input=false -no-color >/dev/null
+              terraform validate -no-color
+              if grep -q 'module "environment"' main.tf; then
+                mkdir -p tests
+                cp ../../../../tests/environment/contract.tftest.hcl tests/_contract.tftest.hcl
+                terraform test -no-color
+              fi
+            )
+            echo "::endgroup::"
+          done
+
+      - name: Policy unit tests
+        run: docker run --rm -v "$PWD:/project" -w /project "$CONFTEST_IMAGE" verify --policy policies/terraform --no-color

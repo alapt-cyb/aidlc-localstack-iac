@@ -1,0 +1,14 @@
+# Approved policy exceptions (loaded as data.exceptions by conftest).
+# Every entry needs: id, control, exact resource address in the plan, justification, compensating
+# control, approver role, ticket and expiry (YYYY-MM-DD). Expired entries stop applying
+# automatically and are reported as warnings. Changes here are CODEOWNERS-protected (Platform /
+# Security); agents may only *request* an exception in a PR description.
+exceptions:
+  - id: ENV-21-EXC-01
+    control: EXP-01
+    address: aws_lambda_function_url.inventory_service_live[0]
+    justification: Sandbox-only Function URL with auth NONE so the deploy agent tests can call the service without signing requests.
+    compensating_control: LocalStack only (127.0.0.1); no real AWS account; resource tagged ExpiryDate 2027-03-31.
+    approved_by: Platform / ASD
+    ticket: ENV-21
+    expires: "2027-03-31"

@@ -16,8 +16,15 @@
 # Restore the release (inventory-service "Restore artifact store" workflow), then the next apply of
 # the same code deploys the service. A missing release.json while the function is deployed fails the
 # plan: this configuration never plans to remove a live service because its artifact is missing.
+#
+# Since the env-spec restructure this file is its own root (own state key) instead of sharing the
+# platform root: the artifact bucket is owned by environments/localstack/shared/platform and is
+# referenced by name. Mandatory tags come from environment.yaml through the provider default_tags.
+# Recovery order on an empty LocalStack: platform -> restore.yml -> this root (one apply each).
 
 locals {
+  artifacts_bucket = "aidlc-artifacts" # environments/localstack/shared/platform (name_override)
+
   inventory_service_name    = "inventory-service"
   inventory_service_version = "1.0.0"
   inventory_release_prefix  = "${local.inventory_service_name}/${local.inventory_service_version}"
@@ -31,15 +38,10 @@ locals {
   inventory_count           = data.external.inventory_release_probe.result.enabled == "false" ? 0 : 1
   inventory_release         = local.inventory_service_enabled ? jsondecode(data.aws_s3_object.inventory_release[0].body) : null
 
+  # Application, Environment, Owner, CostCentre, DataClassification, ManagedBy, Ticket and
+  # ExpiryDate are provider default_tags from environment.yaml.
   inventory_tags = {
-    Application        = "inventory-service"
-    Service            = "inventory-service"
-    Environment        = "localstack"
-    Owner              = "alapt-cyb"
-    DataClassification = "none"
-    ManagedBy          = "terraform"
-    Ticket             = "ENV-21"
-    ExpiryDate         = "2027-03-31"
+    Service = "inventory-service"
   }
 }
 
@@ -48,10 +50,10 @@ locals {
 data "external" "inventory_release_probe" {
   program = ["bash", "${path.module}/scripts/artifact-store-probe.sh"]
   query = {
-    bucket        = "aidlc-artifacts"
+    bucket        = local.artifacts_bucket
     release_key   = local.inventory_release_key
     function_name = local.inventory_service_name
-    endpoint      = "http://127.0.0.1:4566"
+    endpoint      = coalesce(var.target.endpoint_url, "")
   }
 }
 
@@ -59,13 +61,13 @@ data "external" "inventory_release_probe" {
 
 data "aws_s3_object" "inventory_release" {
   count  = local.inventory_count
-  bucket = aws_s3_bucket.artifacts.bucket
+  bucket = local.artifacts_bucket
   key    = local.inventory_release_key
 }
 
 data "aws_s3_object" "inventory_jar" {
   count  = local.inventory_count
-  bucket = aws_s3_bucket.artifacts.bucket
+  bucket = local.artifacts_bucket
   key    = local.inventory_jar_key
 }
 
@@ -125,7 +127,7 @@ resource "aws_lambda_function" "inventory_service" {
   memory_size   = 1024
   timeout       = 60
 
-  s3_bucket         = aws_s3_bucket.artifacts.bucket
+  s3_bucket         = local.artifacts_bucket
   s3_key            = local.inventory_jar_key
   s3_object_version = data.aws_s3_object.inventory_jar[0].version_id
   source_code_hash  = local.inventory_release.jar.lambda_code_sha256
@@ -139,7 +141,7 @@ resource "aws_lambda_function" "inventory_service" {
       error_message = "release.json does not describe ${local.inventory_service_name} ${local.inventory_service_version}."
     }
     precondition {
-      condition     = local.inventory_release.jar.uri == "s3://${aws_s3_bucket.artifacts.bucket}/${local.inventory_jar_key}"
+      condition     = local.inventory_release.jar.uri == "s3://${local.artifacts_bucket}/${local.inventory_jar_key}"
       error_message = "release.json points at a different JAR than the one this configuration deploys."
     }
   }
@@ -177,43 +179,6 @@ resource "aws_lambda_permission" "inventory_service_live_url" {
   function_url_auth_type = "NONE"
 }
 
-# --- state address changes (count added in BUGBASH-48); no-ops on an empty state ----------------
-
-moved {
-  from = aws_cloudwatch_log_group.inventory_service
-  to   = aws_cloudwatch_log_group.inventory_service[0]
-}
-
-moved {
-  from = aws_iam_role.inventory_service
-  to   = aws_iam_role.inventory_service[0]
-}
-
-moved {
-  from = aws_iam_role_policy.inventory_service_logs
-  to   = aws_iam_role_policy.inventory_service_logs[0]
-}
-
-moved {
-  from = aws_lambda_function.inventory_service
-  to   = aws_lambda_function.inventory_service[0]
-}
-
-moved {
-  from = aws_lambda_alias.inventory_service_live
-  to   = aws_lambda_alias.inventory_service_live[0]
-}
-
-moved {
-  from = aws_lambda_function_url.inventory_service_live
-  to   = aws_lambda_function_url.inventory_service_live[0]
-}
-
-moved {
-  from = aws_lambda_permission.inventory_service_live_url
-  to   = aws_lambda_permission.inventory_service_live_url[0]
-}
-
 # --- post-apply verification contract (README "Service verification contract") ----------------
 # All service outputs are null in bootstrap mode, so the workflow's "Verify service" step skips.
 
@@ -239,5 +204,5 @@ output "service_alias" {
 
 output "service_release_manifest" {
   description = "Release record whose jar.lambda_code_sha256 the live alias must match"
-  value       = local.inventory_service_enabled ? "s3://${aws_s3_bucket.artifacts.bucket}/${local.inventory_release_key}" : null
+  value       = local.inventory_service_enabled ? "s3://${local.artifacts_bucket}/${local.inventory_release_key}" : null
 }
