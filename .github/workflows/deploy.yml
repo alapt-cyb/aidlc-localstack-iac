@@ -23,7 +23,7 @@ on:
         required: true
         type: string
       git_sha:
-        description: Full SHA of a commit on main - the approved merge commit, or the last stable commit for a rollback
+        description: Full commit id on main (64 hex, SHA-256 repository) - the approved merge commit, or the last stable commit for a rollback
         required: true
         type: string
       reason:
@@ -88,7 +88,7 @@ jobs:
       - name: Validate inputs
         run: |
           [[ "$ROOT" =~ ^environments/[a-z0-9-]+/[a-z]+/[a-z0-9-]+$ ]] || { echo "::error::environment must be environments/<target>/<tier>/<name>"; exit 1; }
-          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::git_sha must be a full 40-character commit SHA"; exit 1; }
+          [[ "$SHA" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || { echo "::error::git_sha must be a full commit id (40 hex characters, or 64 in a SHA-256 repository like this one)"; exit 1; }
           if [ "$REASON" = "deploy" ] && [ -z "$EXPECTED" ]; then
             echo "::error::reason=deploy needs expected_plan_fingerprint - the fingerprint RELA reviewed (PR evidence comment). Use reason=recover only to re-create an already approved state after an emulator wipe."
             exit 1

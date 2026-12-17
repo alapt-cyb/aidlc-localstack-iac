@@ -61,7 +61,7 @@ If the merge-plan comment says *differs*, stop: the change needs a fresh review.
 ```bash
 gh workflow run deploy.yml -R alapt-cyb/aidlc-localstack-iac --ref main \
   -f environment=environments/localstack/test/orders \
-  -f git_sha=<40-char merge commit> \
+  -f git_sha=<full merge commit id (64 hex: this repo uses SHA-256)> \
   -f reason=deploy \
   -f expected_plan_fingerprint=<RELA reviewed fingerprint> \
   -f agent_session=<deploya execution id>
