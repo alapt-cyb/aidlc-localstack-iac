@@ -1,0 +1,79 @@
+# Agent contracts with this repository
+
+How the existing deploy agents (`AIDLC_LTSA/deploy-engineering`) use this repository. Nothing here
+changes an agent; it specifies the repository side of their existing contracts
+(`agents/deploy/*/skill.md`, `workflows/deploy-engineering/references/mcp-layer.md`).
+
+## IACA (iac-policy) - generates the environment change
+
+**Reads** (source control MCP, read-only): `schemas/environment.schema.json`, `templates/environment/`,
+`modules/*/README.md` (which capabilities exist), `policies/standards.yaml` and `policies/exceptions.yaml`,
+existing `environments/**/environment.yaml` (reuse patterns, avoid name clashes).
+
+**Decides**: target (POC: always `localstack`), tier and name (from the request), capabilities.
+Never: CIDRs, account ids, sizes the request does not state (open question instead).
+
+**Writes** under its output folder, mirroring repo paths (its `artifacts/iac/` contract):
+
+```
+artifacts/iac/environments/localstack/<tier>/<name>/environment.yaml
+artifacts/iac/environments/localstack/<tier>/<name>/{main,providers,variables,versions,outputs}.tf   # verbatim copies of templates/environment/
+```
+
+`environment.yaml` must carry `metadata.request.ticket` and `metadata.request.iaca_session` (its session id).
+Section 5 of its artifact predicts the controls in `policies/terraform/controls.rego` by id.
+A needed exception is **requested in the PR description**, never added to `policies/exceptions.yaml`.
+
+**After `MR_ALLOWED`**: branch `deploy/<ticket>-<first 8 of session uuid>`, commit exactly those files,
+open the PR with `.github/pull_request_template.md` filled from its MR draft, comment the PR URL on Jira.
+
+**Fails CI if**: the spec violates the schema, folder and `metadata` disagree, a generic file differs
+from the template, a capability is not implemented, a policy denies, or a root folder is deleted.
+
+## RELA (release) - reviews the change
+
+**Waits for** `plan.yml` on the PR to finish (check `plan-result`).
+
+**Reads**
+* sticky comment with marker `<!-- aidlc:rela-evidence -->`; machine data in
+  `<!-- aidlc:data {...} -->` (schema `aidlc.pr-evidence/v1`): per root `status`, `plan`, `fingerprint`,
+  `ticket`, `counts`, `risk` (`iam_changes`, `stateful_deletes`, `public_exposure`), `deny`, `warn`
+  (includes `EXCEPTION ... in use` lines);
+* artifacts `rela-evidence-<root with / as __>`: `plan.txt`, `change-summary.json`, `conftest.json`,
+  `checkov.txt`, `tfplan.sha256`, `terraform.lock.hcl`;
+* check runs `validate`, `plan-result`, `plan (<root>)`.
+
+Mapping to its evidence pack: E2 PR + reviews, E3 check runs, E4 `plan.txt` + **fingerprint**,
+E5 conftest/checkov + exceptions, E13 rollback = revert PR + `deploy.yml reason=rollback`.
+
+**Outputs** in its artifact: per root the **reviewed fingerprint**, go / go-with-conditions / no-go.
+The Release Manager approves the RELA gate and the `release-gate` job (environment `release`).
+
+## DEPLOYA (deployment) - deploys the approved Git state
+
+**Reads**: merged PR, merge commit SHA, comment `<!-- aidlc:merge-plan -->` (does the merge-commit
+plan equal the reviewed plan per root?), RELA's artifact, and for rollback
+`s3://aidlc-evidence/deployments/<root>/latest-stable.json` (`source.git_sha`).
+If the merge-plan comment says *differs*, stop: the change needs a fresh review.
+
+**After `DEPLOY_ALLOWED`** (Tech Lead, G3) - one dispatch per root, in dependency order (platform first):
+
+```bash
+gh workflow run deploy.yml -R alapt-cyb/aidlc-localstack-iac --ref main \
+  -f environment=environments/localstack/test/orders \
+  -f git_sha=<40-char merge commit> \
+  -f reason=deploy \
+  -f expected_plan_fingerprint=<RELA reviewed fingerprint> \
+  -f agent_session=<deploya execution id>
+```
+
+Then G4 (Platform / ASD) approves the `localstack` environment in the run. DEPLOYA waits for the run
+(`gh run watch`), downloads artifact `evidence-<run id>` and reads `deployment-record.json`:
+
+| `result` | DEPLOYA action |
+|---|---|
+| `LIVE` | optional `readiness_check.py --from-tfstate s3://aidlc-tfstate/<root>/terraform.tfstate`; comment the record on Jira; mark live |
+| `FAILED` (apply / verification / drift) | per the Tech Lead-approved plan: dispatch `reason=rollback` with `git_sha` from `latest-stable.json` and `rollback_of=<run url>`; request a revert PR; record change failure; if not restored, incident for `/operations-engineering` |
+| run failed in the plan job | nothing was applied: fingerprint mismatch, commit not on main, policy deny or plan error - report, no rollback |
+
+DEPLOYA never applies locally and never approves the `localstack` environment.

@@ -15,7 +15,8 @@
 # "badly formed help string" on the runner's aws-cli 2.31.35 / Python 3.14.
 set -euo pipefail
 eval "$(jq -r '@sh "BUCKET=\(.bucket) KEY=\(.release_key) FN=\(.function_name) ENDPOINT=\(.endpoint)"')"
-A=(aws --endpoint-url "$ENDPOINT")
+A=(aws)
+[ -n "$ENDPOINT" ] && A+=(--endpoint-url "$ENDPOINT")   # empty endpoint = real AWS
 
 result() { jq -n --arg e "$1" --arg r "$2" '{enabled: $e, reason: $r}'; }
 

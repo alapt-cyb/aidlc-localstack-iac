@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/alapt-cyb/aidlc-localstack-iac/schemas/environment.schema.json",
+  "title": "Environment specification (environment.yaml)",
+  "description": "WHAT an environment needs. Written by IACA from the Jira environment request, reviewed in the PR, never contains HOW (no resource types, CIDRs chosen by the agent, account ids or secrets). Terraform (modules/spec, modules/environment) maps it to infrastructure. Validated in CI by scripts/ci/validate_repo.py and again by modules/spec at plan time.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "kind", "metadata", "region"],
+  "properties": {
+    "apiVersion": { "const": "aidlc.platform/v1" },
+    "kind": { "const": "Environment" },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "tier", "application", "owner", "cost_centre", "data_classification"],
+      "properties": {
+        "name": {
+          "description": "Environment id. Must equal the folder name environments/<target>/<tier>/<name>/.",
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{1,20}[a-z0-9]$"
+        },
+        "tier": {
+          "description": "Must equal the <tier> folder. prod and shared need no expiry_date; every other tier does.",
+          "enum": ["sandbox", "dev", "test", "uat", "staging", "prod", "shared"]
+        },
+        "application": { "type": "string", "pattern": "^[a-z][a-z0-9-]{1,20}[a-z0-9]$" },
+        "owner": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "cost_centre": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "data_classification": { "enum": ["none", "public", "internal", "confidential", "restricted"] },
+        "expiry_date": {
+          "description": "YYYY-MM-DD. Required for every tier except prod and shared (tagging standard: ExpiryDate for non-production).",
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "composition": {
+          "description": "blueprint (default): the root is the generic template and capabilities drive modules/environment. custom: the root has its own Terraform next to the template files (for example a service runtime); capabilities must then be empty.",
+          "enum": ["blueprint", "custom"],
+          "default": "blueprint"
+        },
+        "request": {
+          "description": "Traceability to the Jira environment request. Required for every tier except shared.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["ticket"],
+          "properties": {
+            "ticket": { "type": "string", "pattern": "^[A-Z][A-Z0-9]+-[0-9]+$" },
+            "url": { "type": "string", "format": "uri" },
+            "requested_by": { "type": "string" },
+            "iaca_session": { "description": "Orchestrator session id <TICKET>-DP-<uuid> that generated this spec.", "type": "string" }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "tier": { "not": { "enum": ["prod", "shared"] } } } },
+          "then": { "required": ["expiry_date"] }
+        },
+        {
+          "if": { "properties": { "tier": { "not": { "const": "shared" } } } },
+          "then": { "required": ["request"] }
+        }
+      ]
+    },
+    "region": {
+      "description": "AWS region the environment lives in. The deployment target (LocalStack or an AWS account) is NOT part of the spec: it is chosen by the folder environments/<target>/.",
+      "type": "string",
+      "pattern": "^[a-z]{2}(-gov)?-[a-z]+-[0-9]$"
+    },
+    "capabilities": {
+      "description": "What the environment needs. Only implemented capabilities are accepted; the others are reserved so the schema does not change when their modules land.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "storage": {
+          "description": "Object storage (modules/storage). Encryption at rest and block-public-access are always on and cannot be turned off from the spec.",
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name"],
+            "properties": {
+              "name": { "description": "Component name; bucket = <application>-<tier>-<name>-<region short>.", "type": "string", "pattern": "^[a-z][a-z0-9-]{1,20}[a-z0-9]$" },
+              "versioning": { "type": "boolean", "default": true },
+              "force_destroy": { "description": "Allow Terraform to delete a non-empty bucket. Never true for prod or shared.", "type": "boolean", "default": false },
+              "kms_key_arn": { "description": "Customer-managed KMS key. Omit for SSE-S3 (AES256).", "type": "string", "pattern": "^arn:aws[a-z-]*:kms:" },
+              "name_override": { "description": "Legacy exact bucket name (platform buckets only). Bypasses the naming convention.", "type": "string", "pattern": "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$" }
+            }
+          }
+        },
+        "network": { "description": "RESERVED - modules/network not implemented yet.", "type": "object" },
+        "compute": { "description": "RESERVED - modules/compute not implemented yet.", "type": "object" },
+        "database": { "description": "RESERVED - modules/database not implemented yet.", "type": "object" },
+        "iam": { "description": "RESERVED - modules/iam not implemented yet.", "type": "object" }
+      }
+    }
+  }
+}

@@ -1,0 +1,18 @@
+# Runtime for inventory-service in the LocalStack sandbox (ENV-21). Custom composition: the
+# resources are in inventory-service.tf (Lambda, alias live, Function URL, role, log group) until a
+# compute module exists (modules/compute/README.md). This file still drives region and tags.
+apiVersion: aidlc.platform/v1
+kind: Environment
+metadata:
+  name: inventory-service
+  tier: sandbox
+  application: inventory-service
+  owner: alapt-cyb
+  cost_centre: aidlc-lab
+  data_classification: none
+  expiry_date: "2027-03-31"
+  composition: custom
+  request:
+    ticket: ENV-21
+    iaca_session: ENV-21-DP-953de641-0bb3-4e01-a0b4-0db11df5b398
+region: us-east-1
