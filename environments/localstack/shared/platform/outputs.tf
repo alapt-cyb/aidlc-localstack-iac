@@ -14,6 +14,11 @@ output "storage" {
   value       = module.environment.storage
 }
 
+output "config" {
+  description = "Runtime configuration (Parameter Store path, parameter names, secret ARNs, runtime read policy). null without the config capability."
+  value       = module.environment.config
+}
+
 output "verification" {
   description = "Post-apply verification contract (aidlc.verification/v1)."
   value       = module.environment.verification

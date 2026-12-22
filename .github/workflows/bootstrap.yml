@@ -1,0 +1,141 @@
+name: bootstrap
+run-name: "bootstrap ${{ inputs.target }}"
+
+# The account foundation of one target (bootstrap/, modules/foundation): Terraform state bucket,
+# KMS keys, saved-plan bucket, write-once evidence store and the GitHub OIDC CI roles.
+# Run once per target before any environment is deployed, and again only for foundation changes.
+#
+#   plan   decide the mode (fresh / adopt / remote, scripts/ci/bootstrap.sh), plan, policy check,
+#          show the plan to the approver
+#   apply  [Platform / ASD: the target's bootstrap GitHub environment] apply exactly that plan,
+#          verify the foundation
+#
+# AWS target, first run only: the CI roles do not exist yet, so a Platform administrator runs the
+# two script steps once from an admin session (docs/local-platform.md, "New AWS target").
+#
+#   gh workflow run bootstrap.yml -R alapt-cyb/aidlc-localstack-iac --ref main -f target=localstack
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Target folder under targets/
+        required: true
+        type: string
+        default: localstack
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bootstrap-${{ inputs.target }}
+  cancel-in-progress: false
+
+env:
+  TF_IN_AUTOMATION: "true"
+  TARGET: ${{ inputs.target }}
+  CONFTEST_IMAGE: openpolicyagent/conftest:v0.62.0
+
+jobs:
+  plan:
+    name: plan
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, linux, x64, aidlc-localstack]
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      environment: ${{ steps.creds.outputs.bootstrap-environment }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Validate input
+        run: |
+          [[ "$TARGET" =~ ^[a-z0-9-]+$ ]] && [ -f "targets/$TARGET/ci.env" ] \
+            || { echo "::error::unknown target '$TARGET' (targets/<target>/ci.env)"; exit 1; }
+          echo "OUT=$RUNNER_TEMP/bootstrap" >> "$GITHUB_ENV"
+
+      - name: Cloud credentials (bootstrap role)
+        id: creds
+        uses: ./.github/actions/aws-credentials
+        with:
+          target: ${{ inputs.target }}
+          role: bootstrap
+
+      - name: Plan the foundation
+        run: bash scripts/ci/bootstrap.sh plan "$OUT"
+
+      - name: Show the plan to the approver
+        if: always()
+        run: |
+          {
+            echo "### bootstrap \`$TARGET\`: mode \`$(cat "$OUT/mode" 2>/dev/null || echo '?')\`"
+            echo "| | |"; echo "|---|---|"
+            echo "| Plan | $(grep -E '^(Plan:|No changes)' "$OUT/plan.txt" 2>/dev/null || echo '?') |"
+            echo "| State | \`s3://$STATE_BUCKET/bootstrap/terraform.tfstate\` |"
+            echo; echo "<details><summary>Full plan</summary>"; echo; echo '```'
+            head -c 60000 "$OUT/plan.txt" 2>/dev/null; echo '```'; echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # The foundation plan holds no secret values (keys, buckets, roles) and the plan bucket may
+      # not exist yet, so this one saved plan travels as a short-lived run artifact.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bootstrap-${{ github.run_id }}
+          retention-days: 1
+          path: |
+            ${{ env.OUT }}/mode
+            ${{ env.OUT }}/tfplan
+            ${{ env.OUT }}/tfplan.sha256
+            ${{ env.OUT }}/plan.txt
+            ${{ env.OUT }}/conftest.json
+            ${{ env.OUT }}/terraform.lock.hcl
+
+  apply:
+    name: apply
+    needs: plan
+    environment: ${{ needs.plan.outputs.environment }}
+    runs-on: [self-hosted, linux, x64, aidlc-localstack]
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Locations
+        run: echo "OUT=$RUNNER_TEMP/bootstrap" >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: bootstrap-${{ github.run_id }}
+          path: ${{ env.OUT }}
+
+      - name: Cloud credentials (bootstrap role)
+        uses: ./.github/actions/aws-credentials
+        with:
+          target: ${{ inputs.target }}
+          role: bootstrap
+
+      - name: Apply the approved plan
+        run: bash scripts/ci/bootstrap.sh apply "$OUT"
+
+      - name: Verify the foundation
+        run: |
+          python3 scripts/ci/verify_environment.py --outputs "$OUT/outputs.json" \
+            --endpoint "${AWS_ENDPOINT_URL:-}" --out "$OUT/verification.json"
+          jq -r '.ci_roles.value | to_entries[] | "\(.key | ascii_upcase)_ROLE_ARN=\(.value)"' "$OUT/outputs.json" > "$OUT/ci-roles.env"
+          {
+            echo "### Foundation of \`$TARGET\`"
+            echo "Role ARNs for \`targets/$TARGET/ci.env\` (an AWS target sets these with \`AUTH=oidc\`):"
+            echo '```'; cat "$OUT/ci-roles.env"; echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: bootstrap-evidence-${{ github.run_id }}
+          retention-days: 90
+          path: |
+            ${{ env.OUT }}/plan.txt
+            ${{ env.OUT }}/apply.log
+            ${{ env.OUT }}/verification.json
+            ${{ env.OUT }}/ci-roles.env

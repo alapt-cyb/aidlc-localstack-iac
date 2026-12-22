@@ -24,17 +24,25 @@ run "spec_composes_with_security_baseline" {
   }
 
   assert {
-    condition     = alltrue([for c in output.verification.checks : c.expect.public_access_block && contains(["AES256", "aws:kms"], c.expect.encryption)])
+    condition     = alltrue([for c in output.verification.checks : c.expect.public_access_block && contains(["AES256", "aws:kms"], c.expect.encryption) if c.type == "s3_bucket"])
     error_message = "Every bucket must have block-public-access and encryption."
   }
 
   assert {
-    condition     = alltrue([for c in output.verification.checks : c.expect.tags.Ticket == output.environment.ticket])
+    condition     = alltrue([for c in output.verification.checks : c.expect.tags.Ticket == output.environment.ticket if c.type == "s3_bucket"])
     error_message = "Every resource must carry the request ticket tag."
   }
 
   assert {
-    condition     = length(output.verification.checks) == length(output.storage)
+    condition     = length([for c in output.verification.checks : c if c.type == "s3_bucket"]) == length(output.storage)
     error_message = "Every storage component must have a verification check."
+  }
+
+  assert {
+    condition = output.config == null ? true : (
+      length([for c in output.verification.checks : c if c.type == "ssm_parameter"]) == length(output.config.parameters) &&
+      length([for c in output.verification.checks : c if c.type == "secretsmanager_secret"]) == length(output.config.secrets)
+    )
+    error_message = "Every configuration parameter and secret must have a verification check."
   }
 }

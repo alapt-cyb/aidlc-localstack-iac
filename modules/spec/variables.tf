@@ -49,8 +49,16 @@ variable "spec" {
   }
 
   validation {
-    condition     = alltrue([for k in keys(try(var.spec.capabilities, {})) : contains(["storage"], k)])
-    error_message = "Only the 'storage' capability is implemented. network, compute, database and iam are reserved: their modules are placeholders (modules/<name>/README.md)."
+    condition     = alltrue([for k in keys(try(var.spec.capabilities, {})) : contains(["storage", "config"], k)])
+    error_message = "Only the 'storage' and 'config' capabilities are implemented. network, compute, database and iam are reserved: their modules are placeholders (modules/<name>/README.md)."
+  }
+
+  validation {
+    condition = alltrue([
+      for k in keys(try(var.spec.capabilities.config.parameters, {})) :
+      !can(regex("(?i)(password|passwd|secret|token|api[_-]?key|private[_-]?key|credential)", k))
+    ])
+    error_message = "config.parameters holds non-secret values only. Declare secrets under config.secrets (a Secrets Manager container); their values never go into Git or Terraform."
   }
 
   validation {

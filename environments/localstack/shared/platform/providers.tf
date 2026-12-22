@@ -14,17 +14,18 @@ provider "aws" {
   dynamic "endpoints" {
     for_each = var.target.endpoint_url == null ? [] : [var.target.endpoint_url]
     content {
-      s3         = endpoints.value
-      lambda     = endpoints.value
-      iam        = endpoints.value
-      sts        = endpoints.value
-      logs       = endpoints.value
-      cloudwatch = endpoints.value
-      ssm        = endpoints.value
-      kms        = endpoints.value
-      dynamodb   = endpoints.value
-      sqs        = endpoints.value
-      sns        = endpoints.value
+      s3             = endpoints.value
+      lambda         = endpoints.value
+      iam            = endpoints.value
+      sts            = endpoints.value
+      logs           = endpoints.value
+      cloudwatch     = endpoints.value
+      ssm            = endpoints.value
+      secretsmanager = endpoints.value
+      kms            = endpoints.value
+      dynamodb       = endpoints.value
+      sqs            = endpoints.value
+      sns            = endpoints.value
     }
   }
 

@@ -9,7 +9,7 @@ A root is a folder environments/<target>/<tier>/<name>/ that holds environment.y
 Rules
   * a file inside a root                         -> that root
   * modules/, policies/, targets/<t>/, templates/,
-    scripts/ci/, .github/workflows/               -> every root (of that target for targets/<t>/)
+    scripts/ci/, .github/workflows/, .github/actions/ -> every root (of that target for targets/<t>/)
   * a root whose environment.yaml was deleted     -> error: deleting a folder would orphan its
     Terraform state and leave the infrastructure running. Decommissioning is a separate,
     explicitly approved flow (docs/architecture.md section 11).
@@ -27,7 +27,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-GLOBAL_PREFIXES = ("modules/", "policies/", "templates/", "scripts/ci/", ".github/workflows/")
+GLOBAL_PREFIXES = ("modules/", "policies/", "templates/", "scripts/ci/", ".github/workflows/", ".github/actions/")
 
 
 def all_roots(repo: Path) -> list[str]:

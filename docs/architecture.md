@@ -146,10 +146,12 @@ calls it with parameters and reads its result.
 | PR plan evidence | `plan.yml` | every PR push | sticky PR comment + `rela-evidence-<root>` artifact (90 d) | comment updated per push; artifacts per run |
 | Release approval | Release Manager | per PR head commit | `release-gate` job approval (environment `release`) | immutable run record |
 | Merge-commit plan | `plan.yml` (push) | after merge | comment on merged PR + artifacts | immutable |
-| Saved plan for apply | `deploy.yml` plan job | per deployment | `deploy-<run id>` artifact (7 d, contains `tfplan`) | immutable, sha256 checked |
+| Saved plan for apply | `deploy.yml` plan job | per deployment | `s3://<PLAN_BUCKET>/plans/<root>/run-<id>-<attempt>/tfplan` (SSE-KMS, expires after 7 d); sha256 in artifact `deploy-<run id>` | immutable, sha256 checked |
 | Apply approval | Platform / ASD | per deployment | `localstack` environment approval | immutable |
-| Terraform state | `terraform apply` | per apply | `s3://aidlc-tfstate/<root>/terraform.tfstate` + `.tflock` | Terraform only |
-| Deployment record | `deploy.yml` apply job | per deployment | `s3://aidlc-evidence/deployments/<root>/<ts>-run<id>.json`, `latest-stable.json`, artifact `evidence-<run id>` (90 d) | append-only (versioned bucket) |
+| Terraform state | `terraform apply` | per apply | `s3://<STATE_BUCKET>/<root>/terraform.tfstate` + `.tflock` (versioned, SSE-KMS `alias/aidlc-tfstate`) | Terraform only; deletes only by the bootstrap role |
+| Deployment record | `deploy.yml` apply job (evidence role) | per deployment | `s3://<EVIDENCE_BUCKET>/deployments/<root>/<ts>-run<id>.json`, `latest-stable.json`, artifact `evidence-<run id>` (90 d) | write-once (Object Lock, SSE-KMS `alias/aidlc-evidence`) |
+| Account foundation | `bootstrap.yml` | once per target | `bootstrap/` -> `s3://<STATE_BUCKET>/bootstrap/terraform.tfstate` | Platform (bootstrap environment) |
+| Runtime config / secrets | `modules/params` (spec `config`) | per environment | SSM `/<app>/<tier>[/<name>]/*` (String), Secrets Manager containers (own KMS key) | values of secrets: owner / rotation only |
 
 ## 5. Repository structure
 

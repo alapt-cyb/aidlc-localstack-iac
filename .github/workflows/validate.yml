@@ -85,5 +85,11 @@ jobs:
             echo "::endgroup::"
           done
 
+      - name: Bootstrap root - validate (planned and applied only by bootstrap.yml)
+        run: |
+          cd bootstrap
+          terraform init -backend=false -input=false -no-color >/dev/null
+          terraform validate -no-color
+
       - name: Policy unit tests
         run: docker run --rm -v "$PWD:/project" -w /project "$CONFTEST_IMAGE" verify --policy policies/terraform --no-color

@@ -1,8 +1,8 @@
 # Shared platform for every LocalStack environment (Platform team owned).
 # Replaces the platform half of the former flat root (main.tf + artifacts.tf). Bucket names are
 # legacy fixed names (name_override) because pipelines and the inventory-service repo use them.
-# aidlc-tfstate is NOT here: it holds this stack's own state and is created by the bootstrap
-# (~/platform/bin/localstack-reset.sh) before any Terraform runs.
+# aidlc-tfstate is NOT here: it holds this stack's own state and is created by bootstrap/
+# (bootstrap.yml) together with the KMS keys, the plan bucket and the evidence store.
 apiVersion: aidlc.platform/v1
 kind: Environment
 metadata:
@@ -18,7 +18,9 @@ capabilities:
     - name: artifacts           # release artifact store (inventory-service build / restore.yml upload here)
       name_override: aidlc-artifacts
       versioning: true
-    - name: evidence            # deployment evidence records written by deploy.yml (DEPLOYA reads them)
+    - name: evidence            # LEGACY: records written before bootstrap/ existed. deploy.yml now writes to
+                                # the write-once store (ci.env EVIDENCE_BUCKET). Kept, not written to;
+                                # removing it is a decommission (DEL-01 on the shared tier).
       name_override: aidlc-evidence
       versioning: true
     - name: smoke               # smoke-test bucket kept from the first pilot (readiness-check POC uses it)

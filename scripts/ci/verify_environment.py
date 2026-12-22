@@ -69,6 +69,14 @@ def check_s3_bucket(aws: Aws, c: dict) -> list[dict]:
         observed = all(cfg.get(k) is True for k in keys)
         results.append({"check": "public_access_block", "expected": True, "observed": cfg or p, "pass": observed})
 
+    if exp.get("object_lock"):
+        ok, o = aws.call("s3api", "get-object-lock-configuration", "--bucket", b)
+        cfg = o.get("ObjectLockConfiguration", {}) if ok and isinstance(o, dict) else {}
+        mode = cfg.get("Rule", {}).get("DefaultRetention", {}).get("Mode")
+        results.append({"check": "object_lock", "expected": exp["object_lock"],
+                        "observed": mode if cfg.get("ObjectLockEnabled") == "Enabled" else (o if not ok else None),
+                        "pass": cfg.get("ObjectLockEnabled") == "Enabled" and mode == exp["object_lock"]})
+
     if exp.get("tags"):
         ok, t = aws.call("s3api", "get-bucket-tagging", "--bucket", b)
         tags = {x["Key"]: x["Value"] for x in t.get("TagSet", [])} if ok and isinstance(t, dict) else {}
@@ -84,9 +92,57 @@ def check_lambda_alias(aws: Aws, c: dict) -> list[dict]:
     return [{"check": "exists", "expected": True, "observed": a.get("FunctionVersion") if ok else a, "pass": ok}]
 
 
+def check_ssm_parameter(aws: Aws, c: dict) -> list[dict]:
+    # String parameters only (non-secret); no --with-decryption, so a SecureString value is never read.
+    exp = c.get("expect", {})
+    ok, p = aws.call("ssm", "get-parameter", "--name", c["id"])
+    results = [{"check": "exists", "expected": True, "observed": ok if ok else p, "pass": ok}]
+    if ok and "type" in exp:
+        t = p.get("Parameter", {}).get("Type")
+        results.append({"check": "type", "expected": exp["type"], "observed": t, "pass": t == exp["type"]})
+    return results
+
+
+def check_secretsmanager_secret(aws: Aws, c: dict) -> list[dict]:
+    # describe-secret only: metadata, never the value. A container whose value the owner has not set
+    # yet passes, with value_state "awaiting value" (the first deploy creates the container).
+    exp = c.get("expect", {})
+    ok, s = aws.call("secretsmanager", "describe-secret", "--secret-id", c["id"])
+    results = [{"check": "exists", "expected": True, "observed": ok if ok else s, "pass": ok}]
+    if not ok:
+        return results
+    if exp.get("kms_key_alias"):
+        kok, k = aws.call("kms", "describe-key", "--key-id", exp["kms_key_alias"])
+        want = k.get("KeyMetadata", {}) if kok and isinstance(k, dict) else {}
+        have = s.get("KmsKeyId") or ""
+        match = bool(want) and (have in (want.get("Arn"), want.get("KeyId"), exp["kms_key_alias"])
+                                or have.endswith(want.get("KeyId", "?")))
+        results.append({"check": "kms_key", "expected": exp["kms_key_alias"], "observed": have, "pass": match})
+    has_value = any("AWSCURRENT" in stages for stages in (s.get("VersionIdsToStages") or {}).values())
+    results.append({"check": "value_state", "expected": "informational",
+                    "observed": "value set" if has_value else "awaiting value (owner or rotation sets it)", "pass": True})
+    return results
+
+
+def check_kms_key(aws: Aws, c: dict) -> list[dict]:
+    exp = c.get("expect", {})
+    ok, k = aws.call("kms", "describe-key", "--key-id", c["id"])
+    meta = k.get("KeyMetadata", {}) if ok and isinstance(k, dict) else {}
+    enabled = ok and meta.get("KeyState") == "Enabled"
+    results = [{"check": "exists", "expected": "Enabled", "observed": meta.get("KeyState") if ok else k, "pass": enabled}]
+    if enabled and exp.get("rotation"):
+        rok, r = aws.call("kms", "get-key-rotation-status", "--key-id", meta["KeyId"])
+        on = rok and isinstance(r, dict) and r.get("KeyRotationEnabled") is True
+        results.append({"check": "rotation", "expected": True, "observed": r.get("KeyRotationEnabled") if rok else r, "pass": on})
+    return results
+
+
 CHECKS: dict[str, Callable[[Aws, dict], list[dict]]] = {
     "s3_bucket": check_s3_bucket,
     "lambda_alias": check_lambda_alias,
+    "ssm_parameter": check_ssm_parameter,
+    "secretsmanager_secret": check_secretsmanager_secret,
+    "kms_key": check_kms_key,
 }
 
 

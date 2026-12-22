@@ -6,13 +6,16 @@
   2. the target folder exists in targets/ (backend.hcl + target.tfvars);
   3. boilerplate: providers.tf and variables.tf of every root equal templates/environment/;
      main.tf, outputs.tf and versions.tf too for blueprint roots (composition != custom);
-  4. no Terraform state, plan or credential file is committed anywhere.
+  4. no Terraform state, plan or credential file is committed anywhere;
+  5. every target is wired consistently: ci.env (KEY=value only, required keys, no credentials),
+     backend.hcl bucket == ci.env STATE_BUCKET, bootstrap.tfvars present.
 
 Needs PyYAML and jsonschema (pip install pyyaml jsonschema). Exit 1 on any finding.
 """
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -25,6 +28,39 @@ ALWAYS_SAME = ("providers.tf", "variables.tf")
 BLUEPRINT_SAME = ("main.tf", "outputs.tf", "versions.tf")
 FORBIDDEN_SUFFIXES = (".tfstate", ".tfstate.backup", ".tfplan")
 FORBIDDEN_NAMES = ("tfplan", "credentials", ".env", "terraform.tfvars")
+CI_ENV_REQUIRED = ("AUTH", "AWS_REGION", "STATE_BUCKET", "PLAN_BUCKET", "EVIDENCE_BUCKET",
+                   "APPLY_ENVIRONMENT", "BOOTSTRAP_ENVIRONMENT")
+CI_ENV_FORBIDDEN = re.compile(r"(SECRET|TOKEN|PASSWORD|ACCESS_KEY)", re.I)
+
+
+def check_targets(findings: list[str]) -> None:
+    for tdir in sorted(p for p in (REPO / "targets").iterdir() if p.is_dir()):
+        t = f"targets/{tdir.name}"
+        for f in ("backend.hcl", "target.tfvars", "ci.env", "bootstrap.tfvars"):
+            if not (tdir / f).is_file():
+                findings.append(f"{t}/{f}: missing (targets/README.md)")
+        if not (tdir / "ci.env").is_file():
+            continue
+        cfg: dict[str, str] = {}
+        for n, line in enumerate((tdir / "ci.env").read_text(encoding="utf-8").splitlines(), 1):
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            m = re.fullmatch(r"([A-Z][A-Z0-9_]*)=([A-Za-z0-9:/._@+-]*)", line.strip())
+            if not m:
+                findings.append(f"{t}/ci.env:{n}: only KEY=value lines (letters, digits, :/._@+-) are allowed")
+                continue
+            if CI_ENV_FORBIDDEN.search(m.group(1)):
+                findings.append(f"{t}/ci.env:{n}: {m.group(1)} looks like a credential - targets use OIDC roles, never keys")
+            cfg[m.group(1)] = m.group(2)
+        for k in CI_ENV_REQUIRED:
+            if not cfg.get(k):
+                findings.append(f"{t}/ci.env: {k} is required")
+        if cfg.get("AUTH") not in ("emulator", "oidc"):
+            findings.append(f"{t}/ci.env: AUTH must be emulator or oidc")
+        backend = (tdir / "backend.hcl").read_text(encoding="utf-8") if (tdir / "backend.hcl").is_file() else ""
+        m = re.search(r'^\s*bucket\s*=\s*"([^"]+)"', backend, re.M)
+        if cfg.get("STATE_BUCKET") and (not m or m.group(1) != cfg["STATE_BUCKET"]):
+            findings.append(f"{t}: backend.hcl bucket must equal ci.env STATE_BUCKET ({cfg['STATE_BUCKET']})")
 
 
 def main() -> int:
@@ -65,6 +101,8 @@ def main() -> int:
                 findings.append(f"{rel}/{f}: missing (copy templates/environment/{f})")
             elif actual.read_bytes().replace(b"\r\n", b"\n") != (TEMPLATE / f).read_bytes().replace(b"\r\n", b"\n"):
                 findings.append(f"{rel}/{f}: differs from templates/environment/{f} (generic file, do not edit per environment)")
+
+    check_targets(findings)
 
     for p in REPO.rglob("*"):
         if ".git" in p.parts or ".terraform" in p.parts or not p.is_file():

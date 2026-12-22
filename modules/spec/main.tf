@@ -52,4 +52,15 @@ locals {
       kms_key_arn   = try(s.kms_key_arn, null)
     }
   ]
+
+  # Runtime configuration (modules/params). Parameter store path: /<application>/<tier>, plus
+  # /<name> when the environment name differs from the application.
+  config_spec = try(var.spec.capabilities.config, null)
+  config = local.config_spec == null ? null : {
+    path_prefix     = "/${local.m.application}/${local.tier}${local.m.name == local.m.application ? "" : "/${local.m.name}"}"
+    kms_alias       = "alias/${local.prefix}${local.m.name == local.m.application ? "" : "-${local.m.name}"}-config"
+    parameters      = { for k, v in try(local.config_spec.parameters, {}) : k => tostring(v) }
+    secrets         = [for s in try(local.config_spec.secrets, []) : { name = s.name, description = try(s.description, "") }]
+    publish_outputs = try(local.config_spec.publish_outputs, true)
+  }
 }

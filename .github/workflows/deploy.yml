@@ -6,8 +6,14 @@ run-name: "deploy ${{ inputs.environment }} @ ${{ inputs.git_sha }} (${{ inputs.
 #
 #   plan   check the commit is on main, plan it with the same script as the PR, refuse when the
 #          fingerprint differs from the one RELA reviewed, show the plan to the approver
-#   apply  [gate G4: environment "localstack", Platform / ASD] apply exactly that saved plan,
-#          verify the environment and the service, drift check, write the evidence record
+#   apply  [gate G4: the target's apply environment (ci.env APPLY_ENVIRONMENT), Platform / ASD]
+#          apply exactly that saved plan, verify the environment and the service, drift check,
+#          write the evidence record to the write-once evidence store
+#
+# Credentials come only from .github/actions/aws-credentials (targets/<target>/ci.env): LocalStack
+# dummies on the emulator, GitHub OIDC roles on AWS (plan / apply / evidence, least privilege).
+# The saved plan (tfplan, may hold sensitive values) travels plan job -> apply job through the
+# KMS-encrypted plan bucket created by bootstrap/, never as a run artifact.
 #
 # It never rolls back on its own: a FAILED record goes back to DEPLOYA, which dispatches this same
 # workflow with reason=rollback and the last stable commit (docs/architecture.md section 7).
@@ -49,9 +55,6 @@ on:
 
 permissions:
   contents: read
-  actions: read
-  pull-requests: read
-  checks: read
 
 concurrency:
   group: deploy-${{ inputs.environment }}
@@ -59,16 +62,6 @@ concurrency:
 
 env:
   TF_IN_AUTOMATION: "true"
-  # LocalStack target only: dummy credentials, local endpoint. Never real AWS (targets/README.md).
-  AWS_ACCESS_KEY_ID: test
-  AWS_SECRET_ACCESS_KEY: test
-  AWS_SESSION_TOKEN: ""
-  AWS_REGION: us-east-1
-  AWS_EC2_METADATA_DISABLED: "true"
-  AWS_CONFIG_FILE: /dev/null
-  AWS_SHARED_CREDENTIALS_FILE: /dev/null
-  LOCALSTACK: http://127.0.0.1:4566
-  EVIDENCE_BUCKET: aidlc-evidence
   CONFTEST_IMAGE: openpolicyagent/conftest:v0.62.0
   CHECKOV_IMAGE: bridgecrew/checkov:3.4.14
   # Inputs reach scripts only through the environment, never interpolated into shell code.
@@ -82,8 +75,13 @@ jobs:
     name: plan
     if: github.ref == 'refs/heads/main'
     runs-on: [self-hosted, linux, x64, aidlc-localstack]
+    permissions:
+      contents: read
+      id-token: write
     outputs:
       fingerprint: ${{ steps.fp.outputs.fingerprint }}
+      plan_key: ${{ steps.store.outputs.plan_key }}
+      apply_environment: ${{ steps.creds.outputs.apply-environment }}
     steps:
       - name: Validate inputs
         run: |
@@ -93,11 +91,19 @@ jobs:
             echo "::error::reason=deploy needs expected_plan_fingerprint - the fingerprint RELA reviewed (PR evidence comment). Use reason=recover only to re-create an already approved state after an emulator wipe."
             exit 1
           fi
+          echo "TARGET=$(cut -d/ -f2 <<<"$ROOT")" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.git_sha }}
           fetch-depth: 0
+
+      - name: Cloud credentials (plan role)
+        id: creds
+        uses: ./.github/actions/aws-credentials
+        with:
+          target: ${{ env.TARGET }}
+          role: plan
 
       - name: Approved Git state only
         run: |
@@ -133,12 +139,24 @@ jobs:
             exit 1
           fi
 
+      - name: Store the saved plan (encrypted plan bucket)
+        id: store
+        run: |
+          aws s3api head-bucket --bucket "$PLAN_BUCKET" >/dev/null 2>&1 || {
+            echo "::error::Plan bucket $PLAN_BUCKET does not exist on target $TARGET. Run the bootstrap workflow for this target first (docs/local-platform.md)."
+            exit 1
+          }
+          KEY="plans/$ROOT/run-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/tfplan"
+          aws s3 cp "$OUT/tfplan" "s3://$PLAN_BUCKET/$KEY" --only-show-errors
+          echo "plan_key=$KEY" >> "$GITHUB_OUTPUT"
+          echo "saved plan: s3://$PLAN_BUCKET/$KEY (SSE-KMS, expires with the bucket lifecycle)"
+
+      # Everything except the binary plan: plan.txt shows sensitive values redacted.
       - uses: actions/upload-artifact@v7
         with:
           name: deploy-${{ github.run_id }}
           retention-days: 7
           path: |
-            ${{ env.OUT }}/tfplan
             ${{ env.OUT }}/tfplan.sha256
             ${{ env.OUT }}/plan.txt
             ${{ env.OUT }}/fingerprint
@@ -151,24 +169,42 @@ jobs:
     name: apply
     needs: plan
     # Gate G4 - Platform / ASD approve terraform apply of exactly the plan shown in the plan job.
-    environment: localstack
+    # The environment name comes from targets/<target>/ci.env (localstack on the emulator).
+    environment: ${{ needs.plan.outputs.apply_environment }}
     runs-on: [self-hosted, linux, x64, aidlc-localstack]
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      checks: read
+      id-token: write
+    env:
+      PLAN_KEY: ${{ needs.plan.outputs.plan_key }}
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.git_sha }}
 
       - name: Locations
-        run: echo "OUT=$RUNNER_TEMP/deploy" >> "$GITHUB_ENV"
+        run: |
+          echo "OUT=$RUNNER_TEMP/deploy" >> "$GITHUB_ENV"
+          echo "TARGET=$(cut -d/ -f2 <<<"$ROOT")" >> "$GITHUB_ENV"
 
       - uses: actions/download-artifact@v7
         with:
           name: deploy-${{ github.run_id }}
           path: ${{ env.OUT }}
 
+      - name: Cloud credentials (apply role)
+        uses: ./.github/actions/aws-credentials
+        with:
+          target: ${{ env.TARGET }}
+          role: apply
+
       - name: Apply the approved plan
         id: apply
         run: |
+          aws s3 cp "s3://$PLAN_BUCKET/$PLAN_KEY" "$OUT/tfplan" --only-show-errors
           (cd "$OUT" && sha256sum -c tfplan.sha256)
           bash scripts/ci/tf-init.sh "$ROOT" "$OUT/terraform.lock.hcl"
           cd "$ROOT"
@@ -184,7 +220,7 @@ jobs:
 
       - name: Verify environment
         if: always() && steps.apply.outcome == 'success'
-        run: python3 scripts/ci/verify_environment.py --outputs "$OUT/outputs.json" --endpoint "$LOCALSTACK" --out "$OUT/verification.json"
+        run: python3 scripts/ci/verify_environment.py --outputs "$OUT/outputs.json" --endpoint "${AWS_ENDPOINT_URL:-}" --out "$OUT/verification.json"
 
       - name: Verify service
         if: always() && steps.apply.outcome == 'success'
@@ -214,21 +250,30 @@ jobs:
           python3 scripts/ci/evidence.py --dir "$OUT" --root "$ROOT" --git-sha "$SHA" --reason "$REASON" \
             --expected-fingerprint "$EXPECTED" --rollback-of "$ROLLBACK_OF" --agent-session "$AGENT_SESSION"
 
-      - name: Store evidence
+      - name: Cloud credentials (evidence role)
+        if: always()
+        uses: ./.github/actions/aws-credentials
+        with:
+          target: ${{ env.TARGET }}
+          role: evidence
+
+      - name: Store evidence (write-once store)
         if: always()
         run: |
           REC="$OUT/deployment-record.json"
           [ -f "$REC" ] || { echo "::error::no evidence record"; exit 1; }
-          if aws --endpoint-url "$LOCALSTACK" s3api head-bucket --bucket "$EVIDENCE_BUCKET" 2>/dev/null; then
+          if aws s3api head-bucket --bucket "$EVIDENCE_BUCKET" 2>/dev/null; then
             BASE="s3://$EVIDENCE_BUCKET/deployments/$ROOT"
-            aws --endpoint-url "$LOCALSTACK" s3 cp "$REC" "$BASE/$(date -u +%Y%m%dT%H%M%SZ)-run${GITHUB_RUN_ID}.json" --only-show-errors
+            aws s3 cp "$REC" "$BASE/$(date -u +%Y%m%dT%H%M%SZ)-run${GITHUB_RUN_ID}.json" --only-show-errors
             if jq -e '.result == "LIVE"' "$REC" >/dev/null; then
               # The rollback target for DEPLOYA: last commit that was applied AND verified here.
-              aws --endpoint-url "$LOCALSTACK" s3 cp "$REC" "$BASE/latest-stable.json" --only-show-errors
+              # Object Lock keeps every earlier version of this key.
+              aws s3 cp "$REC" "$BASE/latest-stable.json" --only-show-errors
             fi
             echo "evidence stored under $BASE/"
           else
-            echo "::warning::Evidence bucket $EVIDENCE_BUCKET does not exist yet (platform not applied). The record is kept as the run artifact only."
+            echo "::error::Evidence store $EVIDENCE_BUCKET does not exist on target $TARGET. Run the bootstrap workflow for this target. The record is kept as the run artifact only."
+            exit 1
           fi
 
       - uses: actions/upload-artifact@v7

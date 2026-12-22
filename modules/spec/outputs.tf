@@ -17,6 +17,7 @@ output "environment" {
     tags                = local.tags
     capabilities = {
       storage = local.storage
+      config  = local.config
     }
   }
 }

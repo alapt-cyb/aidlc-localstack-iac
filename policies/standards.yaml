@@ -34,6 +34,18 @@ controls:
     title: No wildcard admin ("*" action on "*" resource)
     source: { standard: terraform-standards.md section 2 IAM, page_id: TBD, version: TBD }
     enforced_by: [policies/terraform/controls.rego (deny)]
+  - id: SEC-01
+    title: No secret values in Terraform (no aws_secretsmanager_secret_version value; write-only arguments allowed)
+    source: { standard: blueprint section I.2 Secrets (proposed), page_id: TBD, version: TBD }
+    enforced_by: [policies/terraform/controls.rego (deny), modules/params (containers only)]
+  - id: SEC-02
+    title: No SecureString parameter with a value in Terraform
+    source: { standard: blueprint section I.2 Secrets (proposed), page_id: TBD, version: TBD }
+    enforced_by: [policies/terraform/controls.rego (deny), modules/params (String parameters only)]
+  - id: ENC-02
+    title: Secrets encrypted with a customer-managed KMS key
+    source: { standard: blueprint section I.2 KMS (proposed), page_id: TBD, version: TBD }
+    enforced_by: [policies/terraform/controls.rego (deny), modules/params (own key per environment)]
   - id: VER-01
     title: Pinned Terraform and provider versions
     source: { standard: terraform-standards.md section 1 Versions, page_id: TBD, version: TBD }

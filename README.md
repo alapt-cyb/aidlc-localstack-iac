@@ -27,7 +27,8 @@ LocalStack (AWS emulator); nothing here creates or costs anything on real AWS.
 3. RELA scores the risk; the Release Manager approves `release-gate` (G2). A human merges.
 4. DEPLOYA (after the Tech Lead, G3) dispatches `deploy.yml` with the merge commit and the reviewed
    plan fingerprint. Platform / ASD approve `localstack` (G4). The saved plan is applied, verified and
-   drift-checked; the deployment record is stored in `s3://aidlc-evidence`.
+   drift-checked; the deployment record is stored in the write-once evidence store
+   (`EVIDENCE_BUCKET` in `targets/<target>/ci.env`, Object Lock).
 
 ```bash
 gh workflow run deploy.yml -R alapt-cyb/aidlc-localstack-iac --ref main \
@@ -44,7 +45,12 @@ Rollback: `deploy.yml` with `reason=rollback` and the last stable commit, then a
 * The LocalStack licence is **freemium**: S3, IAM, STS, Lambda, CloudWatch Logs/metrics, SSM, Secrets
   Manager, API Gateway (REST), SQS, SNS, DynamoDB, EventBridge, KMS, Route 53. No ECS, ECR, ELB, RDS,
   Auto Scaling; EC2 is API-only.
-* No secrets in code. `test` / `test` are LocalStack dummies set by the workflows.
+* No secrets in code, Git, plans or state. CI credentials come only from
+  `.github/actions/aws-credentials`: LocalStack dummies on the emulator, GitHub OIDC roles on AWS
+  (`bootstrap/`). Applications get configuration from Parameter Store and secrets from Secrets Manager
+  at start-up (`modules/params`, spec capability `config`); Terraform creates secret containers, never values.
+* A target is bootstrapped once (`bootstrap.yml`): state bucket, KMS keys, saved-plan bucket,
+  evidence store, CI roles. Nothing deploys to a target before that.
 * Do not delete an environment folder to remove an environment (CI blocks it; see architecture §11).
 
 ## Service verification contract
