@@ -21,17 +21,10 @@ concurrency:
   group: plan-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Credentials: .github/actions/aws-credentials (targets/<target>/ci.env) - LocalStack dummies on the
+# emulator, the read-only plan role through GitHub OIDC on AWS.
 env:
   TF_IN_AUTOMATION: "true"
-  # LocalStack target only: dummy credentials, local endpoint. Never real AWS (targets/README.md).
-  AWS_ACCESS_KEY_ID: test
-  AWS_SECRET_ACCESS_KEY: test
-  AWS_SESSION_TOKEN: ""
-  AWS_REGION: us-east-1
-  AWS_EC2_METADATA_DISABLED: "true"
-  AWS_CONFIG_FILE: /dev/null
-  AWS_SHARED_CREDENTIALS_FILE: /dev/null
-  LOCALSTACK: http://127.0.0.1:4566
   CONFTEST_IMAGE: openpolicyagent/conftest:v0.62.0
   CHECKOV_IMAGE: bridgecrew/checkov:3.4.14
 
@@ -60,6 +53,9 @@ jobs:
     needs: roots
     if: needs.roots.outputs.any == 'true'
     runs-on: [self-hosted, linux, x64, aidlc-localstack]
+    permissions:
+      contents: read
+      id-token: write
     strategy:
       fail-fast: false
       max-parallel: 1 # one LocalStack, one runner
@@ -75,6 +71,13 @@ jobs:
         run: |
           echo "slug=${ROOT//\//__}" >> "$GITHUB_OUTPUT"
           echo "OUT=$RUNNER_TEMP/evidence/${ROOT//\//__}" >> "$GITHUB_ENV"
+          echo "TARGET=$(cut -d/ -f2 <<<"$ROOT")" >> "$GITHUB_ENV"
+
+      - name: Cloud credentials (plan role)
+        uses: ./.github/actions/aws-credentials
+        with:
+          target: ${{ env.TARGET }}
+          role: plan
 
       - name: Plan, fingerprint and policy-as-code
         run: |

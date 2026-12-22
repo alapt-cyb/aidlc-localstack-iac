@@ -1,0 +1,45 @@
+name: aws-credentials
+description: >-
+  The one place a job gets cloud credentials. Reads targets/<target>/ci.env (no secrets in it).
+  Emulator target: LocalStack dummy keys and the local endpoint. AWS target: assumes the job's
+  role through GitHub OIDC - short-lived credentials, no access keys stored anywhere. A job that
+  calls this for an AWS target needs `permissions: id-token: write`.
+
+inputs:
+  target:
+    description: Target folder under targets/ (for example localstack or aws-dev)
+    required: true
+  role:
+    description: plan | apply | evidence | bootstrap - the least-privilege role for this job
+    required: true
+
+outputs:
+  auth:
+    description: emulator | oidc
+    value: ${{ steps.load.outputs.auth }}
+  apply-environment:
+    description: GitHub environment (with required reviewers) that gates apply on this target
+    value: ${{ steps.load.outputs.apply-environment }}
+  bootstrap-environment:
+    description: GitHub environment that gates the bootstrap apply on this target
+    value: ${{ steps.load.outputs.bootstrap-environment }}
+
+runs:
+  using: composite
+  steps:
+    - id: load
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        ROLE: ${{ inputs.role }}
+      run: bash "$GITHUB_ACTION_PATH/load.sh"
+
+    - name: Assume the ${{ inputs.role }} role (GitHub OIDC)
+      if: steps.load.outputs.auth == 'oidc'
+      uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+      with:
+        role-to-assume: ${{ steps.load.outputs.role-arn }}
+        role-session-name: aidlc-${{ inputs.role }}-${{ github.run_id }}-${{ github.run_attempt }}
+        aws-region: ${{ steps.load.outputs.region }}
+        role-duration-seconds: 3600
+        mask-aws-account-id: true

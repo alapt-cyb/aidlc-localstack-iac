@@ -14,6 +14,26 @@ module "storage" {
   tags          = { Component = each.key }
 }
 
+# Runtime configuration: the spec's parameters, plus (publish_outputs) what the other building
+# blocks produced, so the application reads names from Parameter Store instead of hard-coding them.
+locals {
+  config = var.environment.capabilities.config
+  published = local.config == null ? {} : (!local.config.publish_outputs ? {} : {
+    for k, m in module.storage : "storage/${k}/bucket" => m.bucket
+  })
+}
+
+module "params" {
+  source = "../params"
+  count  = local.config == null ? 0 : 1
+
+  path_prefix = local.config.path_prefix
+  kms_alias   = local.config.kms_alias
+  parameters  = merge(local.config.parameters, local.published)
+  secrets     = local.config.secrets
+  tags        = { Component = "config" }
+}
+
 # Future capabilities (modules are placeholders today; modules/spec rejects them in a spec):
 #   module "network"  { source = "../network"  count = ... }
 #   module "compute"  { source = "../compute"  for_each = ... }

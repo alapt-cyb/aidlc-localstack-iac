@@ -6,44 +6,69 @@ Windows machine inside WSL Ubuntu.
 
 | Component | Where | Notes |
 |---|---|---|
-| LocalStack | Docker container `localstack-aws`, `http://127.0.0.1:4566`, region `us-east-1` | Pro image with a **freemium** licence. **Persistence is off**: restarting the container, or WSL, deletes every resource, **including the Terraform state bucket** |
+| LocalStack | Docker container `localstack-aws`, `http://127.0.0.1:4566`, region `us-east-1` | Pro image with a **freemium** licence (the web app's status page marks Base / Ultimate services; unmarked = included). **Persistence is off**: restarting the container, or WSL, deletes every resource, **including the foundation** - re-run the bootstrap workflow first |
 | IaC runner | `wsl-aidlc-localstack-iac` in `~/platform/runners/aidlc-localstack-iac/`, labels `self-hosted, linux, x64, aidlc-localstack` | Serves this repository only. systemd system service `actions.runner.alapt-cyb-aidlc-localstack-iac.wsl-aidlc-localstack-iac`, with Docker access (conftest and checkov run as containers) |
 | App runner | `wsl-inventory-service` in `~/platform/runners/inventory-service/`, same labels | Serves `alapt-cyb/inventory-service` only. systemd system service `actions.runner.alapt-cyb-inventory-service.wsl-inventory-service`, with Docker access |
 
+## Foundation (bootstrap)
+
+Everything account-level is Terraform in `bootstrap/` (`modules/foundation`), applied by the
+`bootstrap` workflow behind the `localstack` environment - not by a lab script:
+
+| Store | LocalStack name | Protection |
+|---|---|---|
+| Terraform state | `aidlc-tfstate` | versioned (old versions 90 d), SSE-KMS `alias/aidlc-tfstate`, block public access, TLS only, state deletes only by the bootstrap role |
+| Saved plans (deploy plan job -> gated apply job) | `aidlc-tfplans` | SSE-KMS `alias/aidlc-tfstate`, expire after 7 days |
+| Deployment evidence | `aidlc-deploy-evidence` | Object Lock GOVERNANCE 30 d, versioned, SSE-KMS `alias/aidlc-evidence` |
+| CI identity | OIDC provider + `aidlc-ci-plan/apply/evidence/bootstrap` | created, not enforced by LocalStack |
+
+`aidlc-evidence` (platform root) holds records written before the foundation existed; it is no longer
+written to.
+
 ## State layout
 
-One state object per environment root in the bootstrap bucket:
+One state object per root:
 
 ```
+s3://aidlc-tfstate/bootstrap/terraform.tfstate                       (foundation)
 s3://aidlc-tfstate/environments/localstack/shared/platform/terraform.tfstate
 s3://aidlc-tfstate/environments/localstack/sandbox/inventory-service/terraform.tfstate
 s3://aidlc-tfstate/environments/localstack/test/<name>/terraform.tfstate
 ```
 
-(Before the env-spec restructure everything shared `smoke/terraform.tfstate`.) Read-only inspection:
+Read-only inspection:
 
 ```bash
 export AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test AWS_DEFAULT_REGION=us-east-1
-alias awsl='aws --endpoint-url http://127.0.0.1:4566'
-awsl s3 ls s3://aidlc-tfstate --recursive
-awsl s3 ls s3://aidlc-evidence/deployments/ --recursive          # deployment records
+export AWS_ENDPOINT_URL=http://127.0.0.1:4566
+aws s3 ls s3://aidlc-tfstate --recursive
+aws s3 ls s3://aidlc-deploy-evidence/deployments/ --recursive          # deployment records
+aws ssm get-parameters-by-path --path /orders/test --recursive          # runtime config of an environment
+aws secretsmanager list-secrets --query 'SecretList[].Name'             # secret containers (no values)
 ```
 
 ## Bootstrap / recovery (fresh LocalStack)
 
-The state bucket is the only thing created outside Terraform, because Terraform keeps its state in it.
-
-1. `sudo -H bash ~/platform/bin/localstack-reset.sh` - recreates LocalStack and runs `s3 mb s3://aidlc-tfstate`.
-2. Platform: `gh workflow run deploy.yml -R alapt-cyb/aidlc-localstack-iac --ref main -f environment=environments/localstack/shared/platform -f git_sha=$(git rev-parse origin/main) -f reason=recover`, approve `localstack`.
-   Creates `aidlc-artifacts`, `aidlc-evidence`, `aidlc-deploy-smoke`.
-3. Release store: `gh workflow run restore.yml -R alapt-cyb/inventory-service -f version=1.0.0`.
-4. Service runtime: same as step 2 with `environment=environments/localstack/sandbox/inventory-service`.
-   (Before the restructure this was "apply the same root again"; now each root is applied once.)
-5. Every other environment in `environments/localstack/`: same as step 2.
+1. `sudo -H bash ~/platform/bin/localstack-reset.sh` - recreates LocalStack (wipes everything).
+2. Foundation: `gh workflow run bootstrap.yml -R alapt-cyb/aidlc-localstack-iac --ref main -f target=localstack`,
+   approve `localstack`. On an empty emulator it plans with a temporary local state, creates the
+   state bucket, keys, plan bucket and evidence store, then moves its own state into the bucket.
+3. Platform: `gh workflow run deploy.yml -R alapt-cyb/aidlc-localstack-iac --ref main -f environment=environments/localstack/shared/platform -f git_sha=$(git rev-parse origin/main) -f reason=recover`, approve `localstack`.
+   Creates `aidlc-artifacts`, `aidlc-evidence` (legacy), `aidlc-deploy-smoke`.
+4. Release store: `gh workflow run restore.yml -R alapt-cyb/inventory-service -f version=1.0.0`.
+5. Service runtime: same as step 3 with `environment=environments/localstack/sandbox/inventory-service`.
+6. Every other environment in `environments/localstack/`: same as step 3.
 
 `reason=recover` re-applies an already approved commit; it needs the `localstack` approval but no
-reviewed fingerprint. Use the commit in `latest-stable.json` if the evidence bucket survived, otherwise
+reviewed fingerprint. Use the commit in `latest-stable.json` if the evidence store survived, otherwise
 the head of `main`.
+
+Secrets after a wipe: the containers come back with step 3-6, their **values do not** (they were never
+in Git or Terraform). The owner sets them again: `aws secretsmanager put-secret-value --secret-id <name>
+--secret-string file://<local file>` - verification reports such secrets as `awaiting value` until then.
+
+The first bootstrap on an emulator that already has `aidlc-tfstate` (created by the old reset script)
+adopts that bucket (Terraform `import`) instead of creating it.
 
 ## Checks
 

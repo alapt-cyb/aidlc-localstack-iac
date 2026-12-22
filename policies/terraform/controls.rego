@@ -166,6 +166,55 @@ as_array(x) := x if is_array(x)
 
 as_array(x) := [x] if not is_array(x)
 
+# ---------------------------------------------------------------- SEC-01 / SEC-02 no secret values in Terraform
+# Terraform stores attribute values in state as plain text and `sensitive` only hides them from the
+# console. Secret values therefore never pass through Terraform: Terraform creates the container
+# (modules/params), the owner or a rotation function sets the value. Write-only arguments
+# (secret_string_wo, value_wo) are allowed because they never reach the plan or the state.
+
+deny contains msg if {
+	some rc in managed
+	rc.type == "aws_secretsmanager_secret_version"
+	writes(rc)
+	some attr in ["secret_string", "secret_binary"]
+	object.get(rc.change.after, attr, null) != null
+	not excepted("SEC-01", rc.address)
+	msg := sprintf("SEC-01 secret value in Terraform: %s sets %s, which is stored in state. Create the container only (modules/params) or use the write-only argument", [rc.address, attr])
+}
+
+deny contains msg if {
+	some rc in managed
+	rc.type == "aws_ssm_parameter"
+	writes(rc)
+	rc.change.after.type == "SecureString"
+	object.get(rc.change.after, "value", null) != null
+	not excepted("SEC-02", rc.address)
+	msg := sprintf("SEC-02 secret value in Terraform: %s is a SecureString with a value, which is stored in state. Use a Secrets Manager container or value_wo", [rc.address])
+}
+
+# ---------------------------------------------------------------- ENC-02 secrets under a customer-managed key
+
+deny contains msg if {
+	some rc in managed
+	rc.type == "aws_secretsmanager_secret"
+	writes(rc)
+	not customer_key(rc.change)
+	not excepted("ENC-02", rc.address)
+	msg := sprintf("ENC-02 secret encryption: %s has no customer-managed kms_key_id (the AWS-managed key cannot be scoped to the application)", [rc.address])
+}
+
+customer_key(change) if {
+	k := object.get(change.after, "kms_key_id", null)
+	is_string(k)
+	k != ""
+	not startswith(k, "alias/aws/")
+}
+
+customer_key(change) if {
+	# known only after apply: the key is created in the same plan (modules/params)
+	object.get(object.get(change, "after_unknown", {}), "kms_key_id", false) == true
+}
+
 # ---------------------------------------------------------------- exception visibility (RELA input)
 
 warn contains msg if {

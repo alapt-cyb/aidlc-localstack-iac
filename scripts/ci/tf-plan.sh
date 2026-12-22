@@ -31,13 +31,13 @@ die() { echo "::error::$*" >&2; exit 1; }
 TARGET="$(cut -d/ -f2 <<<"$ROOT")"
 [ -f "$REPO/targets/$TARGET/backend.hcl" ] || die "unknown target '$TARGET' (targets/$TARGET/)"
 
-case "$TARGET" in
-  localstack)
-    curl -fsS --max-time 10 "${LOCALSTACK:-http://127.0.0.1:4566}/_localstack/info" >/dev/null \
-      || die "LocalStack is not reachable at ${LOCALSTACK:-http://127.0.0.1:4566}. Bootstrap it first (docs/local-platform.md)."
-    ;;
-  *) die "target '$TARGET' is not wired into CI yet (runner label + OIDC credentials, targets/README.md)" ;;
-esac
+[ -f "$REPO/targets/$TARGET/ci.env" ] || die "target '$TARGET' is not wired into CI (targets/$TARGET/ci.env, targets/README.md)"
+[ "${AIDLC_TARGET:-}" = "$TARGET" ] || die "no credentials for target '$TARGET': run .github/actions/aws-credentials with target $TARGET first"
+if [ -n "${AWS_ENDPOINT_URL:-}" ]; then
+  curl -fsS --max-time 10 "$AWS_ENDPOINT_URL/_localstack/info" >/dev/null \
+    || die "The emulator is not reachable at $AWS_ENDPOINT_URL. Start it first (docs/local-platform.md)."
+fi
+aws sts get-caller-identity >/dev/null || die "the credentials for target '$TARGET' do not work (sts get-caller-identity)"
 
 mkdir -p "$OUT"
 bash "$REPO/scripts/ci/tf-init.sh" "$ROOT"

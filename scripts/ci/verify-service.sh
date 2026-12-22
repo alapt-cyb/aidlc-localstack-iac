@@ -6,7 +6,7 @@
 set -euo pipefail
 OUTPUTS="${1:?usage: verify-service.sh <outputs.json>}"
 RESULT="$(dirname "$OUTPUTS")/service-verification.json"
-LOCALSTACK="${LOCALSTACK:-http://127.0.0.1:4566}"
+# AWS CLI target: credentials and, on an emulator, AWS_ENDPOINT_URL come from .github/actions/aws-credentials.
 o() { jq -r --arg k "$1" '.[$k].value // empty' "$OUTPUTS"; }
 URL=$(o service_url); URL=${URL%/}
 if [ -z "$URL" ]; then
@@ -39,8 +39,8 @@ fi
 
 HAVE=""
 if [ -n "$FN" ] && [ -n "$MANIFEST" ]; then
-  WANT=$(aws --endpoint-url "$LOCALSTACK" s3 cp "$MANIFEST" - | jq -r .jar.lambda_code_sha256)
-  HAVE=$(aws --endpoint-url "$LOCALSTACK" lambda get-function --function-name "$FN" --qualifier "$ALIAS" \
+  WANT=$(aws s3 cp "$MANIFEST" - | jq -r .jar.lambda_code_sha256)
+  HAVE=$(aws lambda get-function --function-name "$FN" --qualifier "$ALIAS" \
            --query Configuration.CodeSha256 --output text)
   echo "3) code: $FN:$ALIAS CodeSha256 $HAVE, release.json $WANT"
   [ "$HAVE" = "$WANT" ] || fail "$FN:$ALIAS is not running the published artifact"

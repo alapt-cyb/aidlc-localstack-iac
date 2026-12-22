@@ -101,3 +101,42 @@ test_iam_wildcard_denied if {
 	some m in deny with input as {"resource_changes": [p]}
 	startswith(m, "IAM-01")
 }
+
+secret_version(after) := {"address": "aws_secretsmanager_secret_version.db", "mode": "managed",
+	"type": "aws_secretsmanager_secret_version", "change": {"actions": ["create"], "after": after}}
+
+test_secret_value_in_terraform_denied if {
+	some m in deny with input as {"resource_changes": [secret_version({"secret_string": "hunter2"})]}
+	startswith(m, "SEC-01")
+}
+
+test_write_only_secret_value_allowed if {
+	count(deny) == 0 with input as {"resource_changes": [secret_version({"secret_string": null, "secret_string_wo_version": 1})]}
+}
+
+test_securestring_with_value_denied if {
+	p := {"address": "aws_ssm_parameter.p", "mode": "managed", "type": "aws_ssm_parameter",
+		"change": {"actions": ["create"], "after": {"type": "SecureString", "value": "x"}}}
+	some m in deny with input as {"resource_changes": [p]}
+	startswith(m, "SEC-02")
+}
+
+test_plain_string_parameter_allowed if {
+	p := {"address": "aws_ssm_parameter.p", "mode": "managed", "type": "aws_ssm_parameter",
+		"change": {"actions": ["create"], "after": {"type": "String", "value": "INFO"}}}
+	count(deny) == 0 with input as {"resource_changes": [p]}
+}
+
+secret(after, unknown) := {"address": "aws_secretsmanager_secret.s", "mode": "managed", "type": "aws_secretsmanager_secret",
+	"change": {"actions": ["create"], "after": after, "after_unknown": unknown}}
+
+test_secret_without_customer_key_denied if {
+	some m in deny with input as {"resource_changes": [secret({"name": "/a/b/c"}, {})]}
+	startswith(m, "ENC-02")
+	some n in deny with input as {"resource_changes": [secret({"name": "/a/b/c", "kms_key_id": "alias/aws/secretsmanager"}, {})]}
+	startswith(n, "ENC-02")
+}
+
+test_secret_with_key_created_in_same_plan_allowed if {
+	count(deny) == 0 with input as {"resource_changes": [secret({"name": "/a/b/c"}, {"kms_key_id": true})]}
+}

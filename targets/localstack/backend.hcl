@@ -1,7 +1,8 @@
 # Partial S3 backend configuration for the LocalStack target.
 # The state key is NOT here: CI passes key=<root path>/terraform.tfstate, so every environment
 # root has its own state object in the same bucket.
-# The bucket is created outside Terraform by ~/platform/bin/localstack-reset.sh (bootstrap).
+# The bucket is created by bootstrap/ (bootstrap.yml): versioned, SSE-KMS alias/aidlc-tfstate by bucket
+# default encryption, so no kms_key_id is needed here. An AWS target also sets kms_key_id explicitly.
 bucket                      = "aidlc-tfstate"
 region                      = "us-east-1"
 use_lockfile                = true

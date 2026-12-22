@@ -22,3 +22,6 @@ __pycache__/
 .env
 *.tfvars
 !targets/*/target.tfvars
+!targets/*/bootstrap.tfvars
+# Generated per run by scripts/ci/bootstrap.sh (temporary backend / import), never committed
+bootstrap/zz_*.tf

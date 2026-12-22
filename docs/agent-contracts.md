@@ -53,7 +53,9 @@ The Release Manager approves the RELA gate and the `release-gate` job (environme
 
 **Reads**: merged PR, merge commit SHA, comment `<!-- aidlc:merge-plan -->` (does the merge-commit
 plan equal the reviewed plan per root?), RELA's artifact, and for rollback
-`s3://aidlc-evidence/deployments/<root>/latest-stable.json` (`source.git_sha`).
+`s3://<EVIDENCE_BUCKET>/deployments/<root>/latest-stable.json` (`source.git_sha`), where
+`EVIDENCE_BUCKET` is in `targets/<target>/ci.env` (`aidlc-deploy-evidence` on LocalStack, write-once).
+Records written before the bootstrap stack existed are in the legacy bucket `aidlc-evidence`.
 If the merge-plan comment says *differs*, stop: the change needs a fresh review.
 
 **After `DEPLOY_ALLOWED`** (Tech Lead, G3) - one dispatch per root, in dependency order (platform first):
