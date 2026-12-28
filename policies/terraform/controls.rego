@@ -215,6 +215,119 @@ customer_key(change) if {
 	object.get(object.get(change, "after_unknown", {}), "kms_key_id", false) == true
 }
 
+# ---------------------------------------------------------------- IAT-* sandbox network / compute controls
+# Source: Sandbox Infrastructure Security Standard v4 (Confluence IAT, page 97288195).
+
+open_cidrs := {"0.0.0.0/0", "::/0"}
+
+list_or_empty(x) := x if is_array(x)
+
+list_or_empty(x) := [] if not is_array(x)
+
+# IAT-NET-01 no inbound rule from anywhere
+deny contains msg if {
+	some rc in managed
+	rc.type == "aws_security_group"
+	writes(rc)
+	some r in list_or_empty(rc.change.after.ingress)
+	some c in array.concat(list_or_empty(object.get(r, "cidr_blocks", [])), list_or_empty(object.get(r, "ipv6_cidr_blocks", [])))
+	c in open_cidrs
+	not excepted("IAT-NET-01", rc.address)
+	msg := sprintf("IAT-NET-01 public ingress: %s allows inbound from %s", [rc.address, c])
+}
+
+deny contains msg if {
+	some rc in managed
+	rc.type == "aws_security_group_rule"
+	writes(rc)
+	rc.change.after.type == "ingress"
+	some c in array.concat(list_or_empty(object.get(rc.change.after, "cidr_blocks", [])), list_or_empty(object.get(rc.change.after, "ipv6_cidr_blocks", [])))
+	c in open_cidrs
+	not excepted("IAT-NET-01", rc.address)
+	msg := sprintf("IAT-NET-01 public ingress: %s allows inbound from %s", [rc.address, c])
+}
+
+deny contains msg if {
+	some rc in managed
+	rc.type == "aws_vpc_security_group_ingress_rule"
+	writes(rc)
+	some c in [object.get(rc.change.after, "cidr_ipv4", null), object.get(rc.change.after, "cidr_ipv6", null)]
+	c in open_cidrs
+	not excepted("IAT-NET-01", rc.address)
+	msg := sprintf("IAT-NET-01 public ingress: %s allows inbound from %s", [rc.address, c])
+}
+
+# IAT-NET-02 private compute: no public IP on instances, no auto-assign on subnets
+deny contains msg if {
+	some rc in managed
+	rc.type == "aws_instance"
+	writes(rc)
+	rc.change.after.associate_public_ip_address == true
+	not excepted("IAT-NET-02", rc.address)
+	msg := sprintf("IAT-NET-02 private compute: %s launches with a public IP", [rc.address])
+}
+
+deny contains msg if {
+	some rc in managed
+	rc.type == "aws_subnet"
+	writes(rc)
+	rc.change.after.map_public_ip_on_launch == true
+	not excepted("IAT-NET-02", rc.address)
+	msg := sprintf("IAT-NET-02 private compute: %s assigns public IPv4 addresses automatically", [rc.address])
+}
+
+# IAT-ENC-01 every EBS volume, including the EC2 root volume, is configured encrypted = true
+deny contains msg if {
+	some rc in managed
+	rc.type == "aws_instance"
+	writes(rc)
+	not root_encrypted(rc.change.after)
+	not excepted("IAT-ENC-01", rc.address)
+	msg := sprintf("IAT-ENC-01 volume encryption: %s needs root_block_device { encrypted = true }", [rc.address])
+}
+
+root_encrypted(after) if {
+	some b in list_or_empty(object.get(after, "root_block_device", []))
+	b.encrypted == true
+}
+
+deny contains msg if {
+	some rc in managed
+	rc.type == "aws_instance"
+	writes(rc)
+	some b in list_or_empty(object.get(rc.change.after, "ebs_block_device", []))
+	b.encrypted != true
+	not excepted("IAT-ENC-01", rc.address)
+	msg := sprintf("IAT-ENC-01 volume encryption: %s has an ebs_block_device without encrypted = true", [rc.address])
+}
+
+deny contains msg if {
+	some rc in managed
+	rc.type == "aws_ebs_volume"
+	writes(rc)
+	rc.change.after.encrypted != true
+	not excepted("IAT-ENC-01", rc.address)
+	msg := sprintf("IAT-ENC-01 volume encryption: %s is not encrypted", [rc.address])
+}
+
+# IAT-TAG-01 a non-empty Name tag on VPCs, subnets, security groups and instances
+name_tagged_types := {"aws_vpc", "aws_subnet", "aws_security_group", "aws_instance"}
+
+deny contains msg if {
+	some rc in managed
+	rc.type in name_tagged_types
+	writes(rc)
+	not has_name_tag(rc.change.after)
+	not excepted("IAT-TAG-01", rc.address)
+	msg := sprintf("IAT-TAG-01 resource name: %s has no Name tag", [rc.address])
+}
+
+has_name_tag(after) if {
+	n := object.get(object.get(after, "tags", {}), "Name", "")
+	is_string(n)
+	n != ""
+}
+
 # ---------------------------------------------------------------- exception visibility (RELA input)
 
 warn contains msg if {
