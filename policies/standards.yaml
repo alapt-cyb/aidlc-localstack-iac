@@ -50,3 +50,19 @@ controls:
     title: Pinned Terraform and provider versions
     source: { standard: terraform-standards.md section 1 Versions, page_id: TBD, version: TBD }
     enforced_by: [templates/environment/versions.tf (required_version, ~> constraints), .terraform.lock.hcl per root]
+  - id: IAT-NET-01
+    title: No inbound security group rule from 0.0.0.0/0 or ::/0
+    source: { standard: Sandbox Infrastructure Security Standard, page_id: "97288195", version: "4" }
+    enforced_by: [policies/terraform/controls.rego (deny)]
+  - id: IAT-NET-02
+    title: Private compute - no public IP on instances, no automatic public IPv4 on subnets
+    source: { standard: Sandbox Infrastructure Security Standard, page_id: "97288195", version: "4" }
+    enforced_by: [policies/terraform/controls.rego (deny)]
+  - id: IAT-ENC-01
+    title: EBS volumes and EC2 root volumes configured encrypted
+    source: { standard: Sandbox Infrastructure Security Standard, page_id: "97288195", version: "4" }
+    enforced_by: [policies/terraform/controls.rego (deny)]
+  - id: IAT-TAG-01
+    title: Non-empty Name tag on VPCs, subnets, security groups and instances
+    source: { standard: Sandbox Infrastructure Security Standard, page_id: "97288195", version: "4" }
+    enforced_by: [policies/terraform/controls.rego (deny)]

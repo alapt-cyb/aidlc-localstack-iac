@@ -140,3 +140,81 @@ test_secret_without_customer_key_denied if {
 test_secret_with_key_created_in_same_plan_allowed if {
 	count(deny) == 0 with input as {"resource_changes": [secret({"name": "/a/b/c"}, {"kms_key_id": true})]}
 }
+
+
+# ---------------------------------------------------------------- IAT-* sandbox controls
+
+ntags := {
+	"Application": "sandbox-app", "Environment": "sandbox", "Owner": "o", "CostCentre": "CC", "DataClassification": "none",
+	"ManagedBy": "terraform", "Ticket": "IN-1", "ExpiryDate": "2027-03-31",
+}
+
+res(type, after) := {"address": sprintf("%s.this", [type]), "mode": "managed", "type": type, "change": {"actions": ["create"], "after": after}}
+
+good_instance := res("aws_instance", {
+	"tags": {"Name": "sandbox-app-node"}, "tags_all": ntags, "associate_public_ip_address": false,
+	"root_block_device": [{"encrypted": true}],
+})
+
+test_compliant_instance_passes if {
+	count(deny) == 0 with input as {"resource_changes": [good_instance]}
+}
+
+test_instance_public_ip_denied if {
+	i := res("aws_instance", {"tags": {"Name": "n"}, "tags_all": ntags, "associate_public_ip_address": true, "root_block_device": [{"encrypted": true}]})
+	some m in deny with input as {"resource_changes": [i]}
+	startswith(m, "IAT-NET-02")
+}
+
+test_subnet_auto_public_ip_denied if {
+	s := res("aws_subnet", {"tags": {"Name": "n"}, "tags_all": ntags, "map_public_ip_on_launch": true})
+	some m in deny with input as {"resource_changes": [s]}
+	startswith(m, "IAT-NET-02")
+}
+
+test_unencrypted_root_denied if {
+	i := res("aws_instance", {"tags": {"Name": "n"}, "tags_all": ntags, "root_block_device": [{"encrypted": false}]})
+	some m in deny with input as {"resource_changes": [i]}
+	startswith(m, "IAT-ENC-01")
+}
+
+test_missing_root_block_denied if {
+	i := res("aws_instance", {"tags": {"Name": "n"}, "tags_all": ntags})
+	some m in deny with input as {"resource_changes": [i]}
+	startswith(m, "IAT-ENC-01")
+}
+
+test_unencrypted_ebs_volume_denied if {
+	v := res("aws_ebs_volume", {"tags_all": ntags, "encrypted": false})
+	some m in deny with input as {"resource_changes": [v]}
+	startswith(m, "IAT-ENC-01")
+}
+
+test_sg_ingress_internal_passes if {
+	g := res("aws_security_group", {"tags": {"Name": "n"}, "tags_all": ntags, "ingress": [{"cidr_blocks": ["10.0.0.0/16"], "ipv6_cidr_blocks": null}]})
+	count(deny) == 0 with input as {"resource_changes": [g]}
+}
+
+test_sg_ingress_anywhere_denied if {
+	g := res("aws_security_group", {"tags": {"Name": "n"}, "tags_all": ntags, "ingress": [{"cidr_blocks": ["0.0.0.0/0"]}]})
+	some m in deny with input as {"resource_changes": [g]}
+	startswith(m, "IAT-NET-01")
+}
+
+test_sg_ingress_ipv6_anywhere_denied if {
+	g := res("aws_security_group", {"tags": {"Name": "n"}, "tags_all": ntags, "ingress": [{"ipv6_cidr_blocks": ["::/0"]}]})
+	some m in deny with input as {"resource_changes": [g]}
+	startswith(m, "IAT-NET-01")
+}
+
+test_ingress_rule_resource_anywhere_denied if {
+	r := res("aws_vpc_security_group_ingress_rule", {"tags_all": ntags, "cidr_ipv4": "0.0.0.0/0"})
+	some m in deny with input as {"resource_changes": [r]}
+	startswith(m, "IAT-NET-01")
+}
+
+test_missing_name_tag_denied if {
+	v := res("aws_vpc", {"tags": {}, "tags_all": ntags})
+	some m in deny with input as {"resource_changes": [v]}
+	startswith(m, "IAT-TAG-01")
+}

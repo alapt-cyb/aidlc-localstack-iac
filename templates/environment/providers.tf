@@ -24,6 +24,7 @@ provider "aws" {
       secretsmanager = endpoints.value
       kms            = endpoints.value
       dynamodb       = endpoints.value
+      ec2            = endpoints.value
       sqs            = endpoints.value
       sns            = endpoints.value
     }

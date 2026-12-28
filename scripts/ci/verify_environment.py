@@ -137,12 +137,116 @@ def check_kms_key(aws: Aws, c: dict) -> list[dict]:
     return results
 
 
+def _tag_name(obj: dict) -> str | None:
+    return next((t.get("Value") for t in obj.get("Tags", []) if t.get("Key") == "Name"), None)
+
+
+def _describe(aws: Aws, what: str, flag: str, ident: str, key: str) -> tuple[bool, Any]:
+    ok, d = aws.call("ec2", what, flag, ident)
+    items = d.get(key, []) if ok and isinstance(d, dict) else []
+    return (True, items[0]) if items else (False, d)
+
+
+def check_ec2_vpc(aws: Aws, c: dict) -> list[dict]:
+    exp = c.get("expect", {})
+    ok, v = _describe(aws, "describe-vpcs", "--vpc-ids", c["id"], "Vpcs")
+    results = [{"check": "exists", "expected": True, "observed": ok if ok else v, "pass": ok}]
+    if not ok:
+        return results
+    results.append({"check": "state", "expected": "available", "observed": v.get("State"), "pass": v.get("State") == "available"})
+    if "cidr_block" in exp:
+        results.append({"check": "cidr_block", "expected": exp["cidr_block"], "observed": v.get("CidrBlock"),
+                        "pass": v.get("CidrBlock") == exp["cidr_block"]})
+    if "name" in exp:
+        results.append({"check": "name_tag", "expected": exp["name"], "observed": _tag_name(v), "pass": _tag_name(v) == exp["name"]})
+    return results
+
+
+def check_ec2_subnet(aws: Aws, c: dict) -> list[dict]:
+    exp = c.get("expect", {})
+    ok, s = _describe(aws, "describe-subnets", "--subnet-ids", c["id"], "Subnets")
+    results = [{"check": "exists", "expected": True, "observed": ok if ok else s, "pass": ok}]
+    if not ok:
+        return results
+    results.append({"check": "state", "expected": "available", "observed": s.get("State"), "pass": s.get("State") == "available"})
+    for key, field in (("vpc_id", "VpcId"), ("cidr_block", "CidrBlock"), ("map_public_ip_on_launch", "MapPublicIpOnLaunch"), ):
+        if key in exp:
+            results.append({"check": key, "expected": exp[key], "observed": s.get(field), "pass": s.get(field) == exp[key]})
+    if "name" in exp:
+        results.append({"check": "name_tag", "expected": exp["name"], "observed": _tag_name(s), "pass": _tag_name(s) == exp["name"]})
+    return results
+
+
+def _rules(sg: dict) -> set[tuple]:
+    out = set()
+    for p in sg.get("IpPermissions", []):
+        sources = [r.get("CidrIp") for r in p.get("IpRanges", [])] + [r.get("CidrIpv6") for r in p.get("Ipv6Ranges", [])]
+        for src in sources or [None]:
+            out.add((p.get("IpProtocol"), p.get("FromPort"), p.get("ToPort"), src))
+    return out
+
+
+def check_ec2_security_group(aws: Aws, c: dict) -> list[dict]:
+    # expect.ingress is the COMPLETE inbound rule set: a missing or an extra rule fails.
+    exp = c.get("expect", {})
+    ok, g = _describe(aws, "describe-security-groups", "--group-ids", c["id"], "SecurityGroups")
+    results = [{"check": "exists", "expected": True, "observed": ok if ok else g, "pass": ok}]
+    if not ok:
+        return results
+    if "vpc_id" in exp:
+        results.append({"check": "vpc_id", "expected": exp["vpc_id"], "observed": g.get("VpcId"), "pass": g.get("VpcId") == exp["vpc_id"]})
+    if "ingress" in exp:
+        want = {(r["protocol"], r["from_port"], r["to_port"], r["cidr"]) for r in exp["ingress"]}
+        have = _rules(g)
+        results.append({"check": "ingress_rules", "expected": sorted(map(list, want)), "observed": sorted(map(list, have), key=str),
+                        "pass": have == want})
+    if "name" in exp:
+        results.append({"check": "name_tag", "expected": exp["name"], "observed": _tag_name(g), "pass": _tag_name(g) == exp["name"]})
+    return results
+
+
+def check_ec2_instance(aws: Aws, c: dict) -> list[dict]:
+    # Mock EC2 (free LocalStack) reports the recorded state and the configured volume flag; no VM runs.
+    exp = c.get("expect", {})
+    ok, i = _describe(aws, "describe-instances", "--instance-ids", c["id"], "Reservations")
+    inst = (i.get("Instances") or [None])[0] if ok else None
+    results = [{"check": "exists", "expected": True, "observed": bool(inst) if ok else i, "pass": bool(inst)}]
+    if not inst:
+        return results
+    results.append({"check": "state", "expected": exp.get("state", "running"), "observed": inst.get("State", {}).get("Name"),
+                    "pass": inst.get("State", {}).get("Name") == exp.get("state", "running")})
+    for key, field in (("instance_type", "InstanceType"), ("subnet_id", "SubnetId")):
+        if key in exp:
+            results.append({"check": key, "expected": exp[key], "observed": inst.get(field), "pass": inst.get(field) == exp[key]})
+    if "security_group_ids" in exp:
+        have = sorted(g["GroupId"] for g in inst.get("SecurityGroups", []))
+        results.append({"check": "security_groups", "expected": sorted(exp["security_group_ids"]), "observed": have,
+                        "pass": have == sorted(exp["security_group_ids"])})
+    if exp.get("no_public_ip"):
+        ip = inst.get("PublicIpAddress")
+        results.append({"check": "no_public_ip", "expected": True, "observed": ip or None, "pass": not ip})
+    if "name" in exp:
+        results.append({"check": "name_tag", "expected": exp["name"], "observed": _tag_name(inst), "pass": _tag_name(inst) == exp["name"]})
+    if "root_volume_encrypted" in exp:
+        root = inst.get("RootDeviceName")
+        vol = next((b.get("Ebs", {}).get("VolumeId") for b in inst.get("BlockDeviceMappings", []) if b.get("DeviceName") == root), None)
+        vok, v = _describe(aws, "describe-volumes", "--volume-ids", vol, "Volumes") if vol else (False, "no root volume mapped")
+        enc = v.get("Encrypted") if vok else None
+        results.append({"check": "root_volume_encrypted", "expected": exp["root_volume_encrypted"], "observed": enc,
+                        "pass": vok and enc == exp["root_volume_encrypted"]})
+    return results
+
+
 CHECKS: dict[str, Callable[[Aws, dict], list[dict]]] = {
     "s3_bucket": check_s3_bucket,
     "lambda_alias": check_lambda_alias,
     "ssm_parameter": check_ssm_parameter,
     "secretsmanager_secret": check_secretsmanager_secret,
     "kms_key": check_kms_key,
+    "ec2_vpc": check_ec2_vpc,
+    "ec2_subnet": check_ec2_subnet,
+    "ec2_security_group": check_ec2_security_group,
+    "ec2_instance": check_ec2_instance,
 }
 
 
@@ -191,7 +295,7 @@ def main() -> int:
     }
     json.dump(report, open(args.out, "w", encoding="utf-8"), indent=2)
     for c in checked:
-        print(f"{'PASS' if c['pass'] else 'FAIL'}  {c['type']:<13} {c['id']}")
+        print(f"{'PASS' if c['pass'] else 'FAIL'}  {c['type']:<18} {c['id']}")
         for r in c["results"]:
             if not r["pass"]:
                 print(f"      {r['check']}: expected {r.get('expected')!r}, observed {r.get('observed')!r}")

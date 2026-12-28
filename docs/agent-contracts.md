@@ -79,3 +79,21 @@ Then G4 (Platform / ASD) approves the `localstack` environment in the run. DEPLO
 | run failed in the plan job | nothing was applied: fingerprint mismatch, commit not on main, policy deny or plan error - report, no rollback |
 
 DEPLOYA never applies locally and never approves the `localstack` environment.
+
+## Custom roots: EC2 / VPC verification checks
+
+A custom-composition root (`metadata.composition: custom`, for example a VPC with an EC2 instance on the
+LocalStack sandbox) declares its checks in the `verification` output; `scripts/ci/verify_environment.py`
+runs them read-only after apply. Check types and `expect` fields (ids are the resource ids):
+
+| type | expect |
+|---|---|
+| `ec2_vpc` | `cidr_block`, `name` (state `available` is always checked) |
+| `ec2_subnet` | `vpc_id`, `cidr_block`, `map_public_ip_on_launch`, `name` |
+| `ec2_security_group` | `vpc_id`, `ingress` = the complete inbound set `[{protocol, from_port, to_port, cidr}]`, `name` |
+| `ec2_instance` | `state` (default `running`), `instance_type`, `subnet_id`, `security_group_ids`, `no_public_ip`, `root_volume_encrypted`, `name` |
+
+On the free LocalStack licence EC2 is an API mock: no VM runs, and the checks read the recorded state and
+the configured volume flag. The root's `providers.tf` must equal `templates/environment/providers.tf`,
+which routes `ec2` to the target endpoint. Policy controls IAT-NET-01, IAT-NET-02, IAT-ENC-01 and IAT-TAG-01
+(`policies/terraform/controls.rego`) apply to every plan.
