@@ -1,0 +1,17 @@
+apiVersion: aidlc.platform/v1
+kind: Environment
+metadata:
+  name: sandbox-app
+  tier: sandbox
+  application: sandbox-app
+  owner: alapt-cyb
+  cost_centre: CC-LOCALSTACK-TEST
+  data_classification: none
+  expiry_date: "2027-03-31"
+  composition: custom
+  request:
+    ticket: IN-4
+    url: https://jira-team-1321.atlassian.net/browse/IN-4
+    requested_by: alapt-cyb
+    iaca_session: IN-4-DP-30110268-c0fd-4dd5-a276-71626b38df2a
+region: us-east-1
